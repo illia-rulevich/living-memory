@@ -66,6 +66,11 @@ See [[other-note]] for context.
 ```
 
 Then add/update its line in `MEMORY.md`: `- [Title](slug.md) — short hook`.
+New lines are inserted at the top (existing lines are never rewritten); Claude Code injects
+`MEMORY.md` into context at session start but caps it at ~200 lines. Treat `MEMORY.md` as a curated
+hot list (important/recent notes), not a complete catalog: the long tail lives in the `.md` files and
+is reachable through recall and `/living-memory:recall <query>` / `memory_core.py search`. If audit
+reports >200 lines, `/dream` should curate the list.
 
 - **`description` is the retrieval key, not a title.** BM25F weighs name/slug 3×, description 2.5×,
   body 1×. Include the terms a user would actually write (Russian *and* English names, synonyms,

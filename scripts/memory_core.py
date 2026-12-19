@@ -534,6 +534,13 @@ def write_memory(memory_dir: Path, slug: str, mtype: str, description: str,
 
 
 def append_index(memory_dir: Path, slug: str, title: str, description: str) -> None:
+    """Insert a new index line at the top of MEMORY.md, never rewriting existing lines.
+
+    Claude Code injects MEMORY.md into context at session start but caps it (~200
+    lines), so the newest entries must sit at the top to stay visible. Existing
+    content (possibly written by the native auto-memory or by other tools) is kept
+    verbatim; a slug that is already linked is a no-op.
+    """
     index = memory_dir / "MEMORY.md"
     if not index.exists():
         index.write_text("# Memory Index\n\n", encoding="utf-8", newline="\n")
@@ -541,10 +548,17 @@ def append_index(memory_dir: Path, slug: str, title: str, description: str) -> N
     if f"({slug}.md)" in text:
         return
     title = " ".join(str(title).split())[:80] or slug
-    line = f"- [{title}]({slug}.md) — {description}\n"
-    if not text.endswith("\n"):
-        text += "\n"
-    index.write_text(text + line, encoding="utf-8", newline="\n")
+    line = f"- [{title}]({slug}.md) — {description}"
+    lines = text.splitlines()
+    pos = 0
+    while pos < len(lines) and not lines[pos].strip():
+        pos += 1
+    if pos < len(lines) and lines[pos].lstrip().startswith("#"):
+        pos += 1
+        if pos < len(lines) and not lines[pos].strip():
+            pos += 1
+    new_lines = lines[:pos] + [line] + lines[pos:]
+    index.write_text("\n".join(new_lines) + "\n", encoding="utf-8", newline="\n")
 
 
 def git_commit(memory_dir: Path, message: str) -> bool:
@@ -2255,6 +2269,14 @@ def audit_memory(memory_dir: Path, state_dir: Path | None = None, global_dir: Pa
             if link not in all_slugs:
                 broken.append({"slug": e["slug"], "link": link})
 
+    idx_path = Path(memory_dir) / "MEMORY.md"
+    idx_lines = 0
+    if idx_path.exists():
+        try:
+            idx_lines = sum(1 for ln in idx_path.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip())
+        except Exception:
+            idx_lines = 0
+
     stats = _feedback_stats(state_dir) if state_dir is not None else {}
     unused: list[dict] = []
     for e in entries:
@@ -2267,6 +2289,7 @@ def audit_memory(memory_dir: Path, state_dir: Path | None = None, global_dir: Pa
     unused.sort(key=lambda d: (-d["ignored"] - 2 * d["misleading"], -d["recalled"]))
     return {
         "total": len(entries),
+        "index_lines": idx_lines,
         "expired": expired,
         "stale": stale,
         "unused": unused,
@@ -2276,7 +2299,10 @@ def audit_memory(memory_dir: Path, state_dir: Path | None = None, global_dir: Pa
 
 
 def format_audit(report: dict) -> str:
-    lines = [f"Memory audit: {report['total']} notes"]
+    lines = [f"Memory audit: {report['total']} notes (MEMORY.md lines: {report.get('index_lines', 0)})"]
+    if report.get("index_lines", 0) > 200:
+        lines.append("MEMORY.md is longer than ~200 lines: Claude Code only injects the first ~200 at session start."
+                     " Curate it into a hot list (important/recent notes; the rest stays reachable via recall/search).")
     if report["expired"]:
         lines.append("Expired (expires: date passed — re-verify or delete):")
         for it in report["expired"]:

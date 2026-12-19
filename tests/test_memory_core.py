@@ -473,3 +473,38 @@ def test_feedback_block_separates_global_and_project_sections(env, monkeypatch):
     g = env.global_dir / "global-style.md"
     g.unlink()
     assert mc.feedback_block(env.memory_dir, 4000).startswith(mc.PROJECT_FEEDBACK_HEADER)
+
+
+def test_append_index_inserts_on_top_and_preserves_existing(env):
+    env.memory_dir.mkdir(parents=True, exist_ok=True)
+    foreign = "# Memory Index\n\n- [Existing](existing.md) — written by someone else\n"
+    (env.memory_dir / "MEMORY.md").write_text(foreign, encoding="utf-8")
+    mc.append_index(env.memory_dir, "new-note", "New Note", "fresh fact")
+    mc.append_index(env.memory_dir, "newer-note", "Newer Note", "even fresher")
+    mc.append_index(env.memory_dir, "new-note", "New Note", "duplicate call")
+    text = (env.memory_dir / "MEMORY.md").read_text(encoding="utf-8")
+    lines = [l for l in text.splitlines() if l.strip()]
+    assert lines[0] == "# Memory Index"
+    assert lines[1] == "- [Newer Note](newer-note.md) — even fresher"
+    assert lines[2] == "- [New Note](new-note.md) — fresh fact"
+    assert lines[3] == "- [Existing](existing.md) — written by someone else"
+    assert text.count("(new-note.md)") == 1
+
+
+def test_append_index_handles_plain_foreign_file(env):
+    env.memory_dir.mkdir(parents=True, exist_ok=True)
+    (env.memory_dir / "MEMORY.md").write_text("my own notes\nsecond line", encoding="utf-8")
+    mc.append_index(env.memory_dir, "note-one", "Note One", "desc")
+    text = (env.memory_dir / "MEMORY.md").read_text(encoding="utf-8")
+    assert text.splitlines()[0] == "- [Note One](note-one.md) — desc"
+    assert "my own notes" in text and "second line" in text
+
+
+def test_audit_warns_when_memory_index_over_cap(env):
+    env.memory_dir.mkdir(parents=True, exist_ok=True)
+    env.add_memory("one-note", "desc", "body")
+    (env.memory_dir / "MEMORY.md").write_text(
+        "# Memory Index\n\n" + "\n".join(f"- [n{i}](n{i}.md) — d" for i in range(250)) + "\n", encoding="utf-8")
+    report = mc.audit_memory(env.memory_dir)
+    assert report["index_lines"] > 200
+    assert "MEMORY.md is longer than ~200 lines" in mc.format_audit(report)

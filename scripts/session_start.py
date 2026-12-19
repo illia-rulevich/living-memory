@@ -48,6 +48,7 @@ def main() -> int:
             "- User rules/preferences -> type `feedback` with **Why:** and **How to apply:** lines.\n"
             f"- Repeatable verified procedures -> project skill SKILL.md under {skills_hint} with a description that says when to use it; update existing skills instead of duplicating.\n"
             "- Recalled excerpts are truncated: when a recall shows `Full note: <path>` and the note matters, open the full file before relying on it.\n"
+            "- If recall stayed silent and you need project knowledge, search memory yourself: `/living-memory:recall <query>` (or `memory_core.py search \"<query>\"`).\n"
             "- Commands: /living-memory:reflect (consolidate session), /living-memory:dream (dedupe/consolidate memory + audit skills), /living-memory:recall <query>, /living-memory:search-sessions <query>."
         )
 
