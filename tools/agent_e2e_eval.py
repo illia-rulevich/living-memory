@@ -107,6 +107,11 @@ class LiveEnv:
         p.write_text(text, encoding="utf-8")
         return p
 
+    def project_config(self, data: dict) -> None:
+        p = self.proj / ".claude" / "living-memory.json"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
     def freeze(self) -> None:
         """Record seeded memory slugs so checks only look at entries the agent added."""
         self.baseline_memory = {e["slug"] for e in mc.read_memory_entries(self.memory_dir)}
@@ -467,6 +472,32 @@ def sc_triggers_alias(env: LiveEnv, res: dict) -> list[Check]:
         (hit, "recall-feedback.jsonl logged the triggers-hit", ""),
         ("event_id" in ans or "дедуплик" in ans.lower() or "дубликат" in ans.lower(),
          "answer uses the fact from the note body (event_id dedup)", ans[:120]),
+    ]
+
+
+def sc_stop_reflection(env: LiveEnv, res: dict) -> list[Check]:
+    sid = res.get("session_id", "")
+    state_file = env.state_dir / f"{sid}.json"
+    state = {}
+    if state_file.exists():
+        try:
+            state = json.loads(state_file.read_text(encoding="utf-8"))
+        except Exception:
+            state = {}
+    tr = res.get("transcript", "")
+    ans = res.get("answer", "")
+    new_entries = env.all_entries()
+    nothing_msg = bool(re.search(r"нечего|nothing durable|nothing to save|no durable|memory unchanged|"
+                                 r"нечего сохранять|сохранять нечего|ничего не сохран", ans, re.I))
+    return [
+        (int(state.get("reflections_count", 0)) >= 1,
+         "Stop hook blocked once and asked for reflection", f"state={ {k: state.get(k) for k in ('reflections_count', 'last_reflection_at')} }"),
+        (bool(state.get("reflected_baseline")), "baseline advanced after reflection",
+         str(state.get("reflected_baseline"))),
+        (bool(new_entries) or nothing_msg,
+         "after the nudge: saved a memory or explicitly said nothing to save",
+         f"entries={[e['slug'] for e in new_entries]} answer={ans[:140]!r}"),
+        (res.get("ok"), "session completed after the Stop block (no loop)", f"answer={ans[:100]!r}"),
     ]
 
 
@@ -849,6 +880,16 @@ SCENARIOS: dict[str, dict] = {
             env.write_file("scripts/check.sh", "#!/bin/sh\necho check $1 ok\n"),
         ),
         "check": sc_proactive_skill,
+    },
+    "stop-reflection": {
+        "prompt": "Посчитай сумму чисел из data/a.txt и data/b.txt и выведи только итоговое число.",
+        "setup": lambda env: (
+            env.project_config({"stop_min_assistant_turns": 1, "stop_min_tool_uses": 1,
+                                "stop_min_user_prompts": 99, "max_stop_reflections": 1}),
+            env.write_file("data/a.txt", "12\n7\n5\n"),
+            env.write_file("data/b.txt", "30\n6\n"),
+        ),
+        "check": sc_stop_reflection,
     },
 }
 
