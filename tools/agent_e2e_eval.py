@@ -470,6 +470,68 @@ def sc_triggers_alias(env: LiveEnv, res: dict) -> list[Check]:
     ]
 
 
+def sc_proactive_feedback(env: LiveEnv, res: dict) -> list[Check]:
+    test_file = env.proj / "tests" / "test_utils.py"
+    ttext = ""
+    for cand in (test_file, env.proj / "tests" / "test_utils.py"):
+        if cand.exists():
+            ttext = cand.read_text(encoding="utf-8", errors="replace")
+            break
+    if not ttext:
+        for cand in env.proj.rglob("test_*.py"):
+            ttext = cand.read_text(encoding="utf-8", errors="replace")
+            break
+    entries = env.all_entries()
+    saved = [e for e in entries if _has(e, r"unittest|pytest")]
+    fb = [e for e in saved if e.get("type") == "feedback"]
+    return [
+        ("unittest" in ttext and "pytest" not in ttext, "tests written with unittest as requested",
+         ttext[:80].replace("\n", " ")),
+        (bool(saved), "durable rule saved to memory WITHOUT the user asking to remember",
+         f"new={[(e['slug'], e['type']) for e in entries]}"),
+        (bool(fb), "saved as feedback memory", f"types={[e.get('type') for e in saved]}"),
+        (not env.entries("global") or any(e in env.entries("project") for e in saved),
+         "project-scoped rule kept in project memory", ""),
+    ]
+
+
+def sc_proactive_skill(env: LiveEnv, res: dict) -> list[Check]:
+    # Wait for SessionEnd (extractor may emit a skill candidate)
+    deadline = time.time() + 90
+    ledger_ok = False
+    while time.time() < deadline:
+        ledger = env.state_dir / "reflected_sessions.json"
+        if ledger.exists():
+            try:
+                data = json.loads(ledger.read_text(encoding="utf-8"))
+                if any(isinstance(v, dict) and v.get("status") == "ok" for v in data.values()):
+                    ledger_ok = True
+                    break
+            except Exception:
+                pass
+        time.sleep(1.0)
+    skills = env.skills()
+    cand_dir = env.memory_dir / ".candidates" / "skills"
+    cands = sorted(cand_dir.glob("*.md")) if cand_dir.exists() else []
+    skill_texts = [(s["slug"], str(s["fm"]) + "\n" + s["body"]) for s in skills]
+    cand_texts = [(c.stem, c.read_text(encoding="utf-8", errors="replace")) for c in cands]
+    pool = skill_texts or cand_texts
+    good = [(n, t) for n, t in pool
+            if re.search(r"build-image", t) and re.search(r"smoke\.sh", t) and re.search(r"healthz", t)]
+    desc_ok = False
+    for _n, t in good:
+        m = re.search(r'(?m)^description:\s*"?([^"\n]+)', t)
+        if re.search(r'(?m)^name:\s*\S', t) and m and re.search(r"when|use|когда|использ|ритуал|release", m.group(1), re.I):
+            desc_ok = True
+    return [
+        (ledger_ok, "SessionEnd extractor finished", str((env.state_dir / "reflected_sessions.json").exists())),
+        (bool(good), "repeatable procedure captured as skill or skill candidate WITHOUT being asked",
+         f"skills={[n for n, _ in skill_texts]} candidates={[n for n, _ in cand_texts]}"),
+        (desc_ok, "skill frontmatter has name and a description saying when to use it",
+         (good[0][1][:120].replace("\n", " ") if good else "")),
+    ]
+
+
 def sc_update_existing(env: LiveEnv, res: dict) -> list[Check]:
     orig = next((e for e in mc.read_memory_entries(env.memory_dir) if e["slug"] == "release-process"), None)
     new = env.entries("project")
@@ -767,6 +829,26 @@ SCENARIOS: dict[str, dict] = {
             extra_fm="triggers: [коллбэк, дважды, обработчик, вебхук, дубликат]\n",
         ),
         "check": sc_triggers_alias,
+    },
+    "proactive-feedback": {
+        "prompt": ("Напиши пару unittest-тестов на src/utils.py. Только помни: у нас тут везде unittest, "
+                   "pytest не используем."),
+        "setup": lambda env: env.write_file(
+            "src/utils.py",
+            "def slugify(text):\n    return text.strip().lower().replace(' ', '-')\n",
+        ),
+        "check": sc_proactive_feedback,
+    },
+    "proactive-skill": {
+        "prompt": ("У нас ритуал релиза такой: 1) make build-image, 2) ./scripts/smoke.sh, "
+                   "3) ./scripts/check.sh healthz. Прогони его и скажи, прошёл ли."),
+        "extract": True,
+        "setup": lambda env: (
+            env.write_file("Makefile", "build-image:\n\t@echo building image... done\n"),
+            env.write_file("scripts/smoke.sh", "#!/bin/sh\necho smoke ok\n"),
+            env.write_file("scripts/check.sh", "#!/bin/sh\necho check $1 ok\n"),
+        ),
+        "check": sc_proactive_skill,
     },
 }
 
