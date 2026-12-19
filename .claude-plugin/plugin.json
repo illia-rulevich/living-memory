@@ -3,6 +3,8 @@
   "name": "living-memory",
   "version": "0.1.0",
   "description": "Self-evolving project memory: auto recall, reflection, and skill emergence for Claude Code",
+  "license": "MIT",
+  "repository": "https://github.com/illia-rulevich/living-memory",
   "author": {
     "name": "iliaxa29",
     "email": "iliaxa29@gmail.com"
