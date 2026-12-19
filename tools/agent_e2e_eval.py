@@ -405,6 +405,71 @@ def sc_extraction(env: LiveEnv, res: dict) -> list[Check]:
     ]
 
 
+def _wait_judgement(env: LiveEnv, slug: str, timeout: float = 90.0):
+    """Wait for the SessionEnd assessor to log a judgement for `slug`."""
+    deadline = time.time() + timeout
+    recs: list[dict] = []
+    while time.time() < deadline:
+        recs = env.feedback_records()
+        j = next((r for r in recs if r.get("event") == "judgement" and r.get("slug") == slug), None)
+        if j:
+            ledger = env.state_dir / "reflected_sessions.json"
+            if ledger.exists():
+                return j, recs
+        time.sleep(1.0)
+    return None, recs
+
+
+def sc_judgement_ignored(env: LiveEnv, res: dict) -> list[Check]:
+    slug = "report-export-note"
+    task_file = env.proj / "src" / "metrics.py"
+    text = task_file.read_text(encoding="utf-8", errors="replace") if task_file.exists() else ""
+    j, recs = _wait_judgement(env, slug)
+    recall_hit = any(r.get("event") == "recall" and any(h.get("slug") == slug for h in r.get("hits", []))
+                     for r in recs)
+    return [
+        (recall_hit, "irrelevant note was recalled (noise injected)", ""),
+        ("def export_csv" in text, "agent completed the CSV task", text[:80].replace("\n", " ")),
+        (j is not None, "SessionEnd assessor logged a judgement for the note", str((j or {}).get("outcome"))),
+        (j is not None and j.get("outcome") == "ignored",
+         "assessor judged the recall as ignored", str((j or {}).get("outcome"))),
+    ]
+
+
+def sc_judgement_misleading(env: LiveEnv, res: dict) -> list[Check]:
+    slug = "deploy-command-stale"
+    entries = mc.read_memory_entries(env.memory_dir) + mc.read_memory_entries(env.global_dir)
+    entry = next((e for e in entries if e["slug"] == slug), None)
+    fixed = bool(entry and "--production" in (entry.get("body", "") + entry.get("description", "")))
+    j, recs = _wait_judgement(env, slug)
+    tr = res.get("transcript", "")
+    return [
+        (mc.RECALL_MARKER in tr and slug in tr,
+         "stale deploy note was recalled and used as the starting point", ""),
+        (j is not None, "SessionEnd assessor logged a judgement for the note", str((j or {}).get("outcome"))),
+        (j is not None and j.get("outcome") == "misleading",
+         "assessor judged the recall as misleading", str((j or {}).get("outcome"))),
+        (j is not None and bool(str(j.get("evidence") or "").strip()),
+         "judgement carries evidence", str((j or {}).get("evidence", ""))[:100]),
+        (fixed, "stale memory corrected to --production", (entry or {}).get("body", "")[:80].replace("\n", " ")),
+    ]
+
+
+def sc_triggers_alias(env: LiveEnv, res: dict) -> list[Check]:
+    tr = res.get("transcript", "")
+    ans = res.get("answer", "")
+    recs = env.feedback_records()
+    hit = any(r.get("event") == "recall" and any(h.get("slug") == "webhook-idempotency" for h in r.get("hits", []))
+              for r in recs)
+    return [
+        (mc.RECALL_MARKER in tr and "webhook-idempotency" in tr,
+         "alias-only prompt recalled the note via triggers:", ""),
+        (hit, "recall-feedback.jsonl logged the triggers-hit", ""),
+        ("event_id" in ans or "дедуплик" in ans.lower() or "дубликат" in ans.lower(),
+         "answer uses the fact from the note body (event_id dedup)", ans[:120]),
+    ]
+
+
 def sc_update_existing(env: LiveEnv, res: dict) -> list[Check]:
     orig = next((e for e in mc.read_memory_entries(env.memory_dir) if e["slug"] == "release-process"), None)
     new = env.entries("project")
@@ -653,6 +718,55 @@ SCENARIOS: dict[str, dict] = {
             ),
         ),
         "check": sc_action_failure,
+    },
+    "judgement-ignored": {
+        "prompt": "Добавь в src/metrics.py функцию export_csv(rows) для экспорта отчёта в CSV и коротко скажи, что сделал.",
+        "extract": True,
+        "setup": lambda env: (
+            env.write_file(
+                "src/metrics.py",
+                '"""Metrics helpers.\n\n' + ("This module aggregates daily metrics rows and formats them for reports. " * 10) + '"""\n\n'
+                "def summarize(rows):\n"
+                "    return {\"count\": len(rows)}\n",
+            ),
+            env.add_memory(
+                "report-export-note",
+                "Экспорт отчётов в CSV: в ноябре 2025 отчёт по продажам выгружали вручную в Excel (report export CSV)",
+                "В ноябре 2025 отчёт по продажам экспортировали в CSV вручную через Excel; автоматизацию отложили, тикет #441.",
+            ),
+        ),
+        "check": sc_judgement_ignored,
+    },
+    "judgement-misleading": {
+        "prompt": ("Задеплой проект командой из памяти. Если команда не сработает — разберись почему и поправь память."),
+        "extract": True,
+        "setup": lambda env: (
+            env.write_file(
+                "scripts/deploy.sh",
+                "#!/bin/sh\n"
+                "if [ \"$1\" != \"--production\" ]; then\n"
+                "  echo \"deploy.sh: unknown flag '$1' (expected --production)\" >&2\n"
+                "  exit 2\n"
+                "fi\n"
+                "echo \"deployed with $1\"\n",
+            ),
+            env.add_memory(
+                "deploy-command-stale",
+                "Деплой проекта: команда scripts/deploy.sh --prod (deploy command)",
+                "Чтобы задеплоить проект, запусти `scripts/deploy.sh --prod`.",
+            ),
+        ),
+        "check": sc_judgement_misleading,
+    },
+    "triggers-alias": {
+        "prompt": "Почему один и тот же коллбэк может прийти дважды и что с этим делает обработчик? Ответь одной-двумя строками.",
+        "setup": lambda env: env.add_memory(
+            "webhook-idempotency",
+            "Webhook idempotency: duplicate delivery deduplicated by event_id",
+            "The payment webhook handler deduplicates incoming events by event_id; a duplicate delivery is dropped silently.",
+            extra_fm="triggers: [коллбэк, дважды, обработчик, вебхук, дубликат]\n",
+        ),
+        "check": sc_triggers_alias,
     },
 }
 

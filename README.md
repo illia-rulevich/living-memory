@@ -59,13 +59,15 @@ memory notes weighted by term rarity and note focus (broad overview notes are do
 retrospective "memory already had it but didn't fire" audit for tuning descriptions and triggers.
 
 `agent_e2e_eval.py` runs real `claude -p --plugin-dir` sessions in isolated temp projects (temp
-`CLAUDE_CONFIG_DIR`, isolated global memory dir) and checks observable agent behaviour across 15
+`CLAUDE_CONFIG_DIR`, isolated global memory dir) and checks observable agent behaviour across 18
 scenarios: well-formed project/global memory, feedback with Why/How, skill with a when-to-use
 description, updating an existing note instead of duplicating, fixing a stale fact, multi-turn user
-correction (`--resume`), prompt recall changing the answer, global memory recall, standing feedback
-following, PostToolBatch path- and failure-triggered action recall, real SessionEnd extraction and
-its used/ignored/misleading judgement. `--plugin-dir <other>` runs the suite against another plugin
-variant (A/B of instruction versions); `--repeat N` measures flakiness; `--json` gives machine output.
+correction (`--resume`), prompt recall changing the answer, global memory recall, `triggers:` alias
+recall, standing feedback following, PostToolBatch path- and failure-triggered action recall, real
+SessionEnd extraction and its `used`/`ignored`/`misleading` judgements (each probed with a dedicated
+scenario), plus a stale-command "misleading" flow that fixes the memory. `--plugin-dir <other>` runs
+the suite against another plugin variant (A/B of instruction versions); `--repeat N` measures
+flakiness; `--json` gives machine output.
 
 The test-suite uses pytest and runs every hook script as a subprocess with synthetic Claude Code
 hook payloads in an isolated tmp project; the LLM extractor is replaced by a fake `claude` executable.
