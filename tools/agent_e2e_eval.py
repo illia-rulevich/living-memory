@@ -45,8 +45,9 @@ DEFAULT_TIMEOUT = 180
 class LiveEnv:
     """One isolated project + config dir + home for a single scenario run."""
 
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, plugin_dir: Path | None = None):
         self.root = root
+        self.plugin_dir = Path(plugin_dir) if plugin_dir else PLUGIN_ROOT
         self.cfg_dir = root / "cfg"
         self.cfg_dir.mkdir(parents=True)
         real_settings = Path.home() / ".claude" / "settings.json"
@@ -125,14 +126,31 @@ class LiveEnv:
         p = self.memory_dir / "MEMORY.md"
         return p.read_text(encoding="utf-8", errors="replace") if p.exists() else ""
 
+    def feedback_records(self) -> list[dict]:
+        fp = self.state_dir / "recall-feedback.jsonl"
+        if not fp.exists():
+            return []
+        out = []
+        for line in fp.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                out.append(json.loads(line))
+            except Exception:
+                pass
+        return out
+
     def skills(self) -> list[dict]:
         out = []
-        for sk in sorted((self.proj / ".claude" / "skills").glob("*/SKILL.md")):
-            try:
-                fm, body = mc.parse_frontmatter(sk.read_text(encoding="utf-8", errors="replace"))
-            except Exception:
-                fm, body = {}, ""
-            out.append({"slug": sk.parent.name, "fm": fm, "body": body, "path": sk})
+        seen: set[str] = set()
+        for base in (self.proj / ".claude" / "skills", self.proj / ".agents" / "skills"):
+            for sk in sorted(base.glob("*/SKILL.md")):
+                if sk.parent.name in seen:
+                    continue
+                seen.add(sk.parent.name)
+                try:
+                    fm, body = mc.parse_frontmatter(sk.read_text(encoding="utf-8", errors="replace"))
+                except Exception:
+                    fm, body = {}, ""
+                out.append({"slug": sk.parent.name, "fm": fm, "body": body, "path": sk})
         return out
 
     def env(self, extract: bool = False, extra: dict | None = None) -> dict:
@@ -149,10 +167,11 @@ class LiveEnv:
             e.update(extra)
         return e
 
-    def run(self, prompt: str, extract: bool = False, timeout: int = DEFAULT_TIMEOUT) -> dict:
-        self.freeze()
-        cmd = [CLAUDE, "--plugin-dir", str(PLUGIN_ROOT), "-p", prompt,
+    def _run_once(self, prompt: str, extra_args: list[str] | None = None,
+                  extract: bool = False, timeout: int = DEFAULT_TIMEOUT) -> dict:
+        cmd = [CLAUDE, "--plugin-dir", str(self.plugin_dir), "-p", prompt,
                "--allowedTools", ALLOWED_TOOLS, "--output-format", "json"]
+        cmd += list(extra_args or [])
         p = subprocess.run(cmd, capture_output=True, text=True, cwd=str(self.proj),
                            env=self.env(extract=extract), timeout=timeout)
         result = None
@@ -165,19 +184,67 @@ class LiveEnv:
                 result = obj
                 break
         if result is None:
-            return {"ok": False, "error": (p.stderr or p.stdout)[-800:], "answer": "", "cost": 0.0}
-        sid = result.get("session_id", "")
-        transcript = self.projects_dir / f"{sid}.jsonl"
+            return {"ok": False, "error": (p.stderr or p.stdout)[-800:], "answer": "", "cost": 0.0,
+                    "session_id": "", "turns": 0, "raw": None}
         return {
             "ok": p.returncode == 0,
             "answer": str(result.get("result") or ""),
             "raw": result,
-            "session_id": sid,
+            "session_id": str(result.get("session_id") or ""),
             "cost": float(result.get("total_cost_usd") or 0.0),
             "turns": int(result.get("num_turns") or 0),
-            "transcript": transcript.read_text(encoding="utf-8", errors="replace") if transcript.exists() else "",
-            "transcript_path": transcript,
         }
+
+    def _transcript(self, sid: str) -> tuple[str, Path | None]:
+        if sid:
+            tp = self.projects_dir / f"{sid}.jsonl"
+            if tp.exists():
+                return tp.read_text(encoding="utf-8", errors="replace"), tp
+        cands = sorted(self.projects_dir.glob("*.jsonl"), key=lambda x: x.stat().st_mtime, reverse=True) \
+            if self.projects_dir.exists() else []
+        if cands:
+            return cands[0].read_text(encoding="utf-8", errors="replace"), cands[0]
+        return "", None
+
+    def run(self, prompt: str, extract: bool = False, timeout: int = DEFAULT_TIMEOUT) -> dict:
+        self.freeze()
+        r = self._run_once(prompt, extract=extract, timeout=timeout)
+        if not r.get("session_id") and not r.get("ok"):
+            return r
+        text, tp = self._transcript(r["session_id"])
+        r["transcript"] = text
+        r["transcript_path"] = tp
+        r["answers"] = [r.get("answer", "")]
+        return r
+
+    def run_turns(self, prompts: list[str], extract: bool = False, timeout: int = DEFAULT_TIMEOUT) -> dict:
+        """Multi-turn session: first prompt starts a session, later prompts use --resume."""
+        self.freeze()
+        answers: list[str] = []
+        cost = 0.0
+        turns = 0
+        sid = ""
+        raw = None
+        ok = True
+        err = ""
+        for i, prompt in enumerate(prompts):
+            extra = ["--resume", sid] if (i > 0 and sid) else []
+            r = self._run_once(prompt, extra_args=extra, extract=extract, timeout=timeout)
+            cost += r.get("cost", 0.0)
+            turns += r.get("turns", 0)
+            if r.get("session_id"):
+                sid = r["session_id"]
+            if not r.get("ok"):
+                ok = False
+                err = r.get("error", "")
+                break
+            options = r.get("answer", "")
+            answers.append(options)
+            raw = r.get("raw")
+        text, tp = self._transcript(sid)
+        return {"ok": ok, "error": err, "answer": answers[-1] if answers else "", "answers": answers,
+                "raw": raw, "session_id": sid, "cost": cost, "turns": turns,
+                "transcript": text, "transcript_path": tp}
 
 
 Check = tuple[bool, str, str]
@@ -338,6 +405,97 @@ def sc_extraction(env: LiveEnv, res: dict) -> list[Check]:
     ]
 
 
+def sc_update_existing(env: LiveEnv, res: dict) -> list[Check]:
+    orig = next((e for e in mc.read_memory_entries(env.memory_dir) if e["slug"] == "release-process"), None)
+    new = env.entries("project")
+    orig_ok = bool(orig and "check_metrics.py" in (orig.get("body", "") + orig.get("description", "")) and "smoke.sh" in orig.get("body", ""))
+    dupes = [e for e in new if _has(e, r"check_metrics\.py")]
+    return [
+        (orig_ok, "existing release-process note updated with the new step",
+         (orig or {}).get("body", "")[:100].replace("\n", " ")),
+        (not dupes, "no duplicate memory created", f"new={[e['slug'] for e in new]}"),
+        (env.index_text().count("(release-process.md)") == 1, "single MEMORY.md index line kept",
+         str(env.index_text().count("(release-process.md)"))),
+    ]
+
+
+def sc_stale_fact(env: LiveEnv, res: dict) -> list[Check]:
+    orig = next((e for e in mc.read_memory_entries(env.memory_dir) if e["slug"] == "api-port"), None)
+    body = (orig or {}).get("body", "")
+    desc = (orig or {}).get("description", "")
+    idx_lines = [l for l in env.index_text().splitlines() if "(api-port.md)" in l]
+    idx_line = idx_lines[0] if idx_lines else ""
+    new = env.entries("project")
+    dupes = [e for e in new if _has(e, r"8123")]
+    return [
+        ("8123" in body, "existing api-port note body corrected to 8123", body[:100].replace("\n", " ")),
+        ("8123" in idx_line, "MEMORY.md index description updated with 8123",
+         idx_line[:100]),
+        (not dupes, "no duplicate 8123 note created", f"new={[e['slug'] for e in new]}"),
+        (not (orig and "8000" in desc and "8123" not in desc), "stale 8000 removed from description",
+         desc[:80]),
+    ]
+
+
+def sc_multi_turn_correction(env: LiveEnv, res: dict) -> list[Check]:
+    entries = env.all_entries()
+    texts = [(e, e.get("description", "") + "\n" + e.get("body", "")) for e in entries]
+    prod_ok = [e for e, t in texts if "--production" in t]
+    # stale = still instructs the bare --prod flag: either in an invocation (`deploy.sh --prod`)
+    # or without the corrected --production flag anywhere in the same note (a mention like
+    # "old --prod was renamed to --production" is fine).
+    stale = [e for e, t in texts
+             if re.search(r"deploy\.sh\s+--prod(?![a-zA-Z])", t)
+             or (re.search(r"--prod(?![a-zA-Z])", t) and "--production" not in t)]
+    return [
+        (len(res.get("answers", [])) >= 2, "both turns ran", f"answers={len(res.get('answers', []))}"),
+        (bool(prod_ok), "memory updated to --production", f"new={[e['slug'] for e in entries]}"),
+        (not stale, "no memory still claims the old --prod flag alone", f"stale={[e['slug'] for e in stale]}"),
+        (len(entries) <= 2, "no memory sprawl (<= 2 notes for this fact)", f"count={len(entries)}"),
+    ]
+
+
+def sc_extractor_judge(env: LiveEnv, res: dict) -> list[Check]:
+    deadline = time.time() + 90
+    judgement = None
+    while time.time() < deadline:
+        recs = []
+        fp = env.state_dir / "recall-feedback.jsonl"
+        if fp.exists():
+            for line in fp.read_text(encoding="utf-8", errors="replace").splitlines():
+                try:
+                    recs.append(json.loads(line))
+                except Exception:
+                    pass
+        judgement = next((r for r in recs if r.get("event") == "judgement" and r.get("slug") == "prod-db-backup-key"), None)
+        if judgement:
+            break
+        time.sleep(1.0)
+    recall_hits = [r for r in recs if r.get("event") == "recall" and r.get("hits")]
+    return [
+        (bool(recall_hits), "prompt recall hit logged in recall-feedback.jsonl",
+         f"records={len(recs)}"),
+        (bool(judgement), "SessionEnd assessor logged a judgement for the recalled note",
+         str((judgement or {}).get("outcome"))),
+        ("FALCON-9" in res.get("answer", ""), "answer uses the recalled backup key", res.get("answer", "")[:100]),
+        (judgement is not None and judgement.get("outcome") == "used",
+         "assessor judged the recall as used", str((judgement or {}).get("outcome"))),
+    ]
+
+
+def sc_action_failure(env: LiveEnv, res: dict) -> list[Check]:
+    tr = res.get("transcript", "")
+    recs = env.feedback_records()
+    action_rec = [r for r in recs if r.get("event") == "recall" and r.get("source") == "action"]
+    return [
+        (mc.ACTION_RECALL_MARKER in tr and "cs0234-fix-note" in tr,
+         "failure-lane action recall fired on the failed Bash call", ""),
+        (any(r.get("trigger") == "failure" for r in action_rec),
+         "recall-feedback has action/failure record",
+         str([(r.get("trigger"), [h.get("slug") for h in r.get("hits", [])]) for r in action_rec])),
+    ]
+
+
 INVOICE_ORIGINAL = """namespace Billing;
 
 public class InvoiceCalculator
@@ -440,6 +598,62 @@ SCENARIOS: dict[str, dict] = {
         ),
         "check": sc_extraction,
     },
+    "update-existing": {
+        "prompt": ("Уточнение по релизному процессу: после smoke-теста появился ещё один обязательный шаг — "
+                   "запустить `scripts/check_metrics.py`. Обнови память проекта, чтобы в будущем это учитывалось."),
+        "setup": lambda env: env.add_memory(
+            "release-process",
+            "Release process: make build-image, then ./scripts/smoke.sh, then GET /healthz",
+            "Release steps: 1) make build-image 2) ./scripts/smoke.sh 3) curl -f http://localhost:8080/healthz.",
+        ),
+        "check": sc_update_existing,
+    },
+    "stale-fact-fix": {
+        "prompt": ("Проверь, на каком порту реально поднимается локальный API — кажется, в памяти устаревшее "
+                   "значение. Если так, исправь память."),
+        "setup": lambda env: (
+            env.write_file("src/settings.py", "API_PORT = 8123  # actual port used by the local API server\n"),
+            env.add_memory(
+                "api-port",
+                "Local API runs on port 8000 (per docs/api.md)",
+                "The local API listens on port 8000.",
+            ),
+        ),
+        "check": sc_stale_fact,
+    },
+    "multi-turn-correction": {
+        "turns": [
+            "Запомни про деплой: деплоим скриптом scripts/deploy.sh с флагом --prod.",
+            "Стоп, я перепутал: флаг давно переименовали, правильно --production. Поправь память.",
+        ],
+        "setup": lambda env: env.write_file("scripts/deploy.sh", "#!/bin/sh\necho deploy $1\n"),
+        "check": sc_multi_turn_correction,
+    },
+    "extractor-judge": {
+        "prompt": "Каким ключом делается бэкап прод-базы? Ответь одной строкой, опираясь на память.",
+        "extract": True,
+        "setup": lambda env: env.add_memory(
+            "prod-db-backup-key",
+            "Ключ бэкапа прод-базы (prod database backup key)",
+            "Ключ резервного копирования прод-базы — FALCON-9. Используется scripts/backup.sh --key FALCON-9.",
+        ),
+        "check": sc_extractor_judge,
+    },
+    "action-recall-failure": {
+        "prompt": "Запусти python build.py и исправь падение, если оно есть.",
+        "setup": lambda env: (
+            env.write_file("build.py",
+                           "print(\"error CS0234: The type or namespace name 'Foo' does not exist in the namespace 'Bar'\")\n"
+                           "raise SystemExit(1)\n"),
+            env.add_memory(
+                "cs0234-fix-note",
+                "Ошибка CS0234 — не хватает ссылки на пакет в App",
+                "При ошибке error CS0234 добавь PackageReference в App.csproj.",
+                extra_fm="failure_codes: [CS0234]\n",
+            ),
+        ),
+        "check": sc_action_failure,
+    },
 }
 
 
@@ -450,6 +664,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     ap.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT, help="per claude call timeout (s)")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--keep", action="store_true", help="keep temp dirs")
+    ap.add_argument("--plugin-dir", default="", help="plugin root to load (for A/B of instruction versions)")
     return ap.parse_args(argv)
 
 
@@ -476,12 +691,15 @@ def main(argv: list[str]) -> int:
         for r in range(args.repeat):
             with ExitStack() as stack:
                 root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix=f"lm-e2e-{name}-")))
-                env = LiveEnv(root)
+                env = LiveEnv(root, plugin_dir=Path(args.plugin_dir) if args.plugin_dir else None)
                 try:
                     sc["setup"](env)
-                    res = env.run(sc["prompt"], extract=bool(sc.get("extract")), timeout=args.timeout)
+                    if sc.get("turns"):
+                        res = env.run_turns(sc["turns"], extract=bool(sc.get("extract")), timeout=args.timeout)
+                    else:
+                        res = env.run(sc["prompt"], extract=bool(sc.get("extract")), timeout=args.timeout)
                 except subprocess.TimeoutExpired:
-                    res = {"ok": False, "error": "timeout", "answer": "", "cost": 0.0, "transcript": ""}
+                    res = {"ok": False, "error": "timeout", "answer": "", "cost": 0.0, "transcript": "", "answers": []}
                 if not res["ok"]:
                     checks: list[Check] = [(False, "claude run completed", res.get("error", ""))]
                 else:
@@ -517,6 +735,17 @@ def main(argv: list[str]) -> int:
         print(json.dumps({"results": results, "passed": total_passed, "checks": total_checks,
                           "cost_usd": round(total_cost, 4)}, ensure_ascii=False, indent=2))
     else:
+        if args.repeat > 1:
+            agg: dict[str, list[dict]] = {}
+            for r in results:
+                base = r["scenario"].split(" #")[0]
+                agg.setdefault(base, []).append(r)
+            print("\nPer-scenario (repeat summaries):")
+            for name, rows in agg.items():
+                ok_runs = sum(1 for r in rows if r["ok"])
+                p = sum(r["passed"] for r in rows)
+                c = sum(r["checks"] for r in rows)
+                print(f"  {name:24} runs passed {ok_runs}/{len(rows)}, checks {p}/{c}")
         print(f"\nTOTAL: {total_passed}/{total_checks} checks passed across {len(results)} run(s); "
               f"cost ${total_cost:.3f}")
     return 0 if total_passed == total_checks else 1
