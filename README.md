@@ -49,7 +49,13 @@ defaults calibrated on ~80 notes behave consistently on smaller and larger memor
 python3 -m pytest                      # unit + hook integration + simulated e2e (no network)
 LIVING_MEMORY_LIVE_E2E=1 python3 -m pytest tests/test_live_e2e.py -v   # real Claude Code + plugin
 python3 tools/memory_recall_eval.py --memory-dir <dir> --queries <jsonl>  # offline recall quality
+python3 tools/recall_retro.py --memory-dir <dir> [--transcripts <files/dirs/globs>]  # missed-recall audit over past sessions
 ```
+
+`recall_retro.py` replays prompt recall on past Claude Code / OmO transcripts, reads what the agent
+explored next (files read/edited, shell/search commands) and reports overlaps with un-recalled
+memory notes weighted by term rarity and note focus (broad overview notes are down-weighted) — a
+retrospective "memory already had it but didn't fire" audit for tuning descriptions and triggers.
 
 The test-suite uses pytest and runs every hook script as a subprocess with synthetic Claude Code
 hook payloads in an isolated tmp project; the LLM extractor is replaced by a fake `claude` executable.
