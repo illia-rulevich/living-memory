@@ -42,7 +42,7 @@ def main() -> int:
         protocol = (
             "Memory protocol (living-memory):\n"
             f"- Project memory dir: {ctx.memory_dir} (one fact per .md file + MEMORY.md index; native memory rules apply).\n"
-            f"- Global memory dir (cross-project facts: user style/preferences, machine/GPU, shell/tool quirks): {ctx.global_memory_dir}\n"
+            f"- Global memory dir (facts true in any project: user style/preferences, machine/GPU, shell/tool quirks; global notes appear as [project·global] in recall): {ctx.global_memory_dir}\n"
             "- Read the living-memory skill before writing memory: note template, routing rules (fact vs feedback vs skill vs global), good description examples, frontmatter options (paths:, triggers:, failure_codes:, verified:, expires:).\n"
             "- Save durable project facts, decisions, user corrections and verified procedures proactively; update an existing note instead of creating a duplicate; never save ephemeral state or secrets.\n"
             "- User rules/preferences -> type `feedback` with **Why:** and **How to apply:** lines.\n"

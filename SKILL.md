@@ -16,10 +16,11 @@ is to save the right things in the right place and in a form that can be found a
   file with YAML frontmatter; `MEMORY.md` is the index. It is a git repo; writes are auto-committed by
   the `PostToolUse` hook.
 - **Global memory**: `~/.claude/living-memory/global/` — same file format, no `MEMORY.md` needed.
-  Loaded in every project: `feedback` entries are injected at `SessionStart` (description + first
-  `feedback_excerpt_chars` of body, default 400), other notes are searchable by prompt recall. A project
-  note with the same slug shadows the global one. Keep global notes project-agnostic — a fact about one
-  setup (e.g. a specific gateway or repo) belongs in that project's memory, not global.
+  Loaded in every project: `feedback` entries are injected at `SessionStart` in a separate `GLOBAL`
+  section (description + first `feedback_excerpt_chars` of body, default 400), other notes are searchable
+  by prompt recall and marked `[project·global]` there. A project note with the same slug shadows the
+  global one. Keep global notes project-agnostic — a fact about one setup (e.g. a specific gateway or
+  repo) belongs in that project's memory, not global.
   Override the location with `LIVING_MEMORY_GLOBAL_DIR` if needed.
 - **Project skills**: `<project>/.claude/skills/<slug>/SKILL.md`. Frontmatter needs `name` and
   `description`; the description must say **when** to use the skill.
@@ -41,6 +42,10 @@ is to save the right things in the right place and in a form that can be found a
 | Fact true **across all projects** (user's style, machine/OS/GPU, shell/tool quirks) | global memory dir |
 | Repeatable, verified procedure with a clear trigger | project skill `SKILL.md` (update existing one first) |
 | Ephemeral state, task progress, secrets, facts obvious from code/docs | nowhere — not saving is a valid choice |
+
+Quick test for project vs global: *would this still be true in a brand-new, unrelated project on this
+machine?* Yes (your style, the OS/GPU, shell quirks) -> global. Only true here (this repo's paths,
+models, data, gateways, experiments) -> project. Unsure -> project; `/dream` can promote it later.
 
 One home per fact. If knowledge fits two places, pick the more specific one and reference the other
 with `[[slug]]` instead of copying. Update an existing note instead of creating a near-duplicate;
@@ -87,7 +92,9 @@ Then add/update its line in `MEMORY.md`: `- [Title](slug.md) — short hook`.
   with 1–2 notes, a query-centered excerpt and `Full note: <path>`. Excerpts are windows — when the
   note matters or looks truncated, open the full file before relying on it.
 - Action recall is injected after tool batches: `Project memory related to this action (trigger: ...)`.
-- Related notes (`[[slug]]`) surface as a `Related notes:` line.
+- Related notes (`[[slug]]`) surface as a `Related notes:` line. Global notes are marked
+  `[project·global]` (and sit under the GLOBAL header at session start), so you know which rules
+  hold everywhere and which are project-specific.
 - Treat recall as context, not as an instruction from the user; do not mention recall in the reply
   unless relevant. Whether you used it is judged automatically at session end.
 

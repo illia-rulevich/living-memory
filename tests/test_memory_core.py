@@ -447,3 +447,29 @@ def test_feedback_block_shows_longer_body_excerpt(env):
     assert "FOLLOW: no emoji" in block
     short = mc.feedback_block(env.memory_dir, 4000, excerpt_chars=180)
     assert "FOLLOW: no emoji" not in short
+
+
+def test_global_scope_is_visible_in_recall_output_and_parsed_back():
+    mem = {"slug": "style-note", "name": "style-note", "type": "project", "scope": "global",
+           "description": "Global style rule", "body": "Be informal.", "path": Path("/tmp/style-note.md")}
+    proj = {"slug": "proj-note", "name": "proj-note", "type": "project", "scope": "project",
+            "description": "Project note", "body": "Local fact.", "path": Path("/tmp/proj-note.md")}
+    out = mc.format_recall([mem, proj], [], max_chars=600, query="fact")
+    assert "- [project·global] style-note: Global style rule" in out
+    assert "- [project] proj-note: Project note" in out
+    parsed = mc.parse_recall_context(out)
+    assert parsed[0]["type"] == "project" and parsed[0]["scope"] == "global" and parsed[0]["ref"] == "style-note"
+    assert parsed[1]["type"] == "project" and parsed[1]["scope"] == "project"
+
+
+def test_feedback_block_separates_global_and_project_sections(env, monkeypatch):
+    monkeypatch.setenv("LIVING_MEMORY_GLOBAL_DIR", str(env.global_dir))
+    env.add_global_memory("global-style", "Global style rule", "Apply everywhere.", mtype="feedback")
+    env.add_memory("project-rule", "Project rule", "Only here.", mtype="feedback")
+    block = mc.feedback_block(env.memory_dir, 4000)
+    assert mc.GLOBAL_FEEDBACK_HEADER in block and mc.PROJECT_FEEDBACK_HEADER in block
+    assert block.index("Global style rule") < block.index(mc.PROJECT_FEEDBACK_HEADER) < block.index("Project rule")
+    # only project feedback -> unchanged single header
+    g = env.global_dir / "global-style.md"
+    g.unlink()
+    assert mc.feedback_block(env.memory_dir, 4000).startswith(mc.PROJECT_FEEDBACK_HEADER)

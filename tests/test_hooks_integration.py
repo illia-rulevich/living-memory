@@ -419,12 +419,17 @@ def test_global_memory_flows_through_hooks(env):
     out = env.hook_json("session_start.py", env.event(source="startup"))
     ctx = out["hookSpecificOutput"]["additionalContext"]
     assert "informal Russian colleague tone everywhere" in ctx
+    assert "GLOBAL user feedback" in ctx
     assert "Talk like a colleague" in ctx or "informal Russian colleague tone" in ctx
     assert "Global memory dir" in ctx
 
     out = env.hook_json("user_prompt_submit.py", env.event(
         prompt="gateway anthropic defaults flash не подходит"))
-    assert "global-gateway-note" in out["hookSpecificOutput"]["additionalContext"]
+    prompt_ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert "global-gateway-note" in prompt_ctx
+    assert "[project·global] global-gateway-note" in prompt_ctx
+    rec = env.feedback_records()[-1]
+    assert rec["hits"][0]["slug"] == "global-gateway-note" and rec["hits"][0]["scope"] == "global"
 
     # writing a global memory file is committed by PostToolUse into the global dir git repo
     gfile = env.global_dir / "global-new-note.md"

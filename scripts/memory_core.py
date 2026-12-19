@@ -1314,7 +1314,8 @@ def format_recall(memories: list[dict], skills: list[dict], max_chars: int = 240
         budget = max_chars - used - (1 if mem_parts else 0)
         if budget <= 20:
             break
-        prefix = f"- [{m['type']}] {m['name']}: {m['description']}"
+        label = f"{m['type']}·global" if m.get("scope") == "global" else m["type"]
+        prefix = f"- [{label}] {m['name']}: {m['description']}"
         path_line = ""
         if include_paths and m.get("path"):
             path_line = f"Full note: {m['path']}"
@@ -1447,6 +1448,7 @@ def log_recall_event(ctx: "Ctx", prompt: str, included: list[tuple[str, dict]],
             "slug": str(slug),
             "name": str(name),
             "type": str(entry.get("type") or ("skill" if kind == "skill" else "")),
+            "scope": str(entry.get("scope") or "project"),
             "score": score_val,
             "rank": rank,
             "matched": int(entry.get("_matched") or 0),
@@ -1470,57 +1472,108 @@ def log_recall_event(ctx: "Ctx", prompt: str, included: list[tuple[str, dict]],
     append_recall_feedback(ctx, rec)
 
 
-def feedback_block(memory_dir: Path, max_chars: int = 8000, excerpt_chars: int = 400) -> str:
-    """Compact standing-feedback block: all descriptions first, then short bodies if budget allows."""
-    entries = [e for e in read_memory_entries(memory_dir) if e["type"] == "feedback"]
-    seen = {e["slug"] for e in entries}
+PROJECT_FEEDBACK_HEADER = (
+    "Standing user feedback/preferences saved in memory "
+    "(follow them unless the user's current instruction conflicts):"
+)
+GLOBAL_FEEDBACK_HEADER = (
+    "Standing GLOBAL user feedback/preferences (apply in every project; "
+    "project-specific notes below may refine them):"
+)
+
+
+def _feedback_entries(memory_dir: Path, global_dir: Path | None = None) -> tuple[list[dict], list[dict]]:
+    """Return (global_feedback, project_feedback) entries, project slugs shadow global ones."""
+    project = [e for e in read_memory_entries(memory_dir) if e["type"] == "feedback"]
+    seen = {e["slug"] for e in project}
+    gdir = Path(global_dir) if global_dir is not None else global_memory_dir()
+    glob: list[dict] = []
     try:
-        gdir = global_memory_dir()
         if gdir.exists() and gdir.resolve() != Path(memory_dir).resolve():
-            entries += [e for e in read_memory_entries(gdir) if e["type"] == "feedback" and e["slug"] not in seen]
+            glob = [e for e in read_memory_entries(gdir) if e["type"] == "feedback" and e["slug"] not in seen]
     except Exception:
-        pass
-    if not entries:
+        glob = []
+    glob.sort(key=lambda e: e["mtime"])
+    project.sort(key=lambda e: e["mtime"])
+    return glob, project
+
+
+def _feedback_desc_block(e: dict, excerpt_chars: int) -> dict:
+    desc = " ".join(str(e.get("description") or "").split())
+    if not desc:
+        desc = e["slug"]
+    desc_line = f"- {desc}"
+    body = strip_provenance(e.get("body") or "")
+    if desc and body.lower().startswith(desc.lower()):
+        body = body[len(desc):].strip()
+    extra = clip(" ".join(body.split()), max(0, int(excerpt_chars)))
+    if extra and extra.lower() in desc_line.lower():
+        extra = ""
+    return {"desc": desc_line, "extra": ("  " + extra) if extra else ""}
+
+
+def feedback_block(memory_dir: Path, max_chars: int = 8000, excerpt_chars: int = 400,
+                   global_dir: Path | None = None) -> str:
+    """Compact standing-feedback block: global rules first, then project ones.
+
+    Descriptions come first and bodies are added only if the budget allows.
+    """
+    glob, project = _feedback_entries(memory_dir, global_dir)
+    if not glob and not project:
         return ""
-    entries.sort(key=lambda e: e["mtime"])
-    header = (
-        "Standing user feedback/preferences saved in memory "
-        "(follow them unless the user's current instruction conflicts):"
-    )
-    blocks: list[dict] = []
-    for e in entries:
-        desc = " ".join(str(e.get("description") or "").split())
-        if not desc:
-            desc = e["slug"]
-        desc_line = f"- {desc}"
-        body = strip_provenance(e.get("body") or "")
-        if desc and body.lower().startswith(desc.lower()):
-            body = body[len(desc):].strip()
-        extra = clip(" ".join(body.split()), max(0, int(excerpt_chars)))
-        if extra and extra.lower() in desc_line.lower():
-            extra = ""
-        blocks.append({"desc": desc_line, "extra": ("  " + extra) if extra else ""})
-    base_used = len(header) + sum(1 + len(b["desc"]) for b in blocks)
-    if base_used > max_chars:
-        # Extremely growthy corpus: keep complete descriptions as far as budget allows.
-        lines = [header]
-        used = len(header)
-        for b in blocks:
-            add = 1 + len(b["desc"])
-            if used + add > max_chars:
-                break
-            lines.append(b["desc"])
-            used += add
+    sections: list[tuple[str, list[dict]]] = []
+    if glob:
+        sections.append((GLOBAL_FEEDBACK_HEADER, [_feedback_desc_block(e, excerpt_chars) for e in glob]))
+    if project:
+        sections.append((PROJECT_FEEDBACK_HEADER, [_feedback_desc_block(e, excerpt_chars) for e in project]))
+
+    # Descriptions-only fallback when even the headers + descriptions overflow the budget.
+    desc_cost = sum(len(h) + 1 + sum(1 + len(b["desc"]) for b in blocks) for h, blocks in sections)
+    if desc_cost > max_chars:
+        lines: list[str] = []
+        used = 0
+        for header, blocks in sections:
+            if lines:
+                lines.append("")
+                used += 1
+            lines.append(header)
+            used += len(header)
+            for b in blocks:
+                add = 1 + len(b["desc"])
+                if used + add > max_chars:
+                    break
+                lines.append(b["desc"])
+                used += add
+        return "\n".join(lines).rstrip()
+
+    full_cost = sum(len(h) + 1 + sum(1 + len(b["desc"]) + (1 + len(b["extra"]) if b["extra"] else 0) for b in blocks)
+                    for h, blocks in sections)
+    if full_cost <= max_chars:
+        lines = []
+        for header, blocks in sections:
+            if lines:
+                lines.append("")
+            lines.append(header)
+            for b in blocks:
+                lines.append(b["desc"])
+                if b["extra"]:
+                    lines.append(b["extra"])
         return "\n".join(lines)
-    budget_extra = max_chars - base_used
-    lines = [header]
-    for b in blocks:
-        lines.append(b["desc"])
-        if b["extra"]:
-            add = 1 + len(b["extra"])
-            if add <= budget_extra:
-                lines.append(b["extra"])
-                budget_extra -= add
+
+    # Partial: descriptions plus as many body excerpts as the remaining budget allows.
+    budget_extra = max_chars - desc_cost
+    lines = []
+    for header, blocks in sections:
+        if lines:
+            lines.append("")
+        lines.append(header)
+        for b in blocks:
+            lines.append(b["desc"])
+            if b["extra"]:
+                add = 1 + len(b["extra"])
+                if add <= budget_extra:
+                    lines.append(b["extra"])
+                    budget_extra -= add
     return "\n".join(lines)
 
 
@@ -1761,10 +1814,13 @@ def parse_recall_context(text: str) -> list[dict]:
             if line.strip().startswith("Full note:"):
                 continue
             m = re.match(r"^- \[([^\]]+)\] (.+?): (.*)$", line)
-            if m and m.group(1).strip() in MEMORY_TYPES:
+            label = m.group(1).strip() if m else ""
+            mtype, _, mscope = label.partition("·")
+            if m and mtype in MEMORY_TYPES:
                 cur = {
                     "kind": "memory",
-                    "type": m.group(1).strip(),
+                    "type": mtype,
+                    "scope": mscope.strip() or "project",
                     "ref": m.group(2).strip(),
                     "description": m.group(3).strip(),
                     "excerpt": "",
