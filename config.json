@@ -4,7 +4,7 @@
 
   "first_nudge_after": 15,
   "nudge_every": 25,
-  "max_nudges": 3,
+  "max_nudges": 8,
 
   "stop_reflect_enabled": true,
   "max_stop_reflections": 5,
@@ -15,7 +15,7 @@
   "recall_limit": 2,
   "recall_max_chars": 1800,
   "recall_excerpt_chars": 350,
-  "recall_min_score": 10.0,
+  "recall_min_score": 8.0,
   "recall_keep_ratio": 0.6,
   "recall_skill_limit": 1,
   "recall_skill_min_score": 9.0,
@@ -45,8 +45,8 @@
   "action_recall_keep_ratio": 0.75,
   "action_recall_cooldown_seconds": 60,
   "action_recall_max_per_turn": 2,
-  "action_recall_max_per_session": 8,
-  "action_recall_session_chars": 4000,
+  "action_recall_max_per_session": 12,
+  "action_recall_session_chars": 6000,
   "action_recall_max_fuzzy_doc_bytes": 20000,
 
   "feedback_max_chars": 8500,
