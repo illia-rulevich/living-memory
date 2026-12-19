@@ -22,7 +22,8 @@ def main() -> int:
         cfg = ctx.config
         reset_recall_state(ctx, str(event.get("source") or "startup"))
 
-        fb = feedback_block(ctx.memory_dir, int(cfg.get("feedback_max_chars", 8000)))
+        fb = feedback_block(ctx.memory_dir, int(cfg.get("feedback_max_chars", 8000)),
+                           int(cfg.get("feedback_excerpt_chars", 400)))
 
         candidates = candidate_skills(ctx.memory_dir)
         candidate_section = ""
@@ -41,7 +42,7 @@ def main() -> int:
         protocol = (
             "Memory protocol (living-memory):\n"
             f"- Project memory dir: {ctx.memory_dir} (one fact per .md file + MEMORY.md index; native memory rules apply).\n"
-            f"- Global memory dir (cross-project facts: user style/preferences, machine, gateways, tool quirks): {ctx.global_memory_dir}\n"
+            f"- Global memory dir (cross-project facts: user style/preferences, machine/GPU, shell/tool quirks): {ctx.global_memory_dir}\n"
             "- Read the living-memory skill before writing memory: note template, routing rules (fact vs feedback vs skill vs global), good description examples, frontmatter options (paths:, triggers:, failure_codes:, verified:, expires:).\n"
             "- Save durable project facts, decisions, user corrections and verified procedures proactively; update an existing note instead of creating a duplicate; never save ephemeral state or secrets.\n"
             "- User rules/preferences -> type `feedback` with **Why:** and **How to apply:** lines.\n"

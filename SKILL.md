@@ -16,8 +16,10 @@ is to save the right things in the right place and in a form that can be found a
   file with YAML frontmatter; `MEMORY.md` is the index. It is a git repo; writes are auto-committed by
   the `PostToolUse` hook.
 - **Global memory**: `~/.claude/living-memory/global/` — same file format, no `MEMORY.md` needed.
-  Loaded in every project: `feedback` entries are injected at `SessionStart`, other notes are searchable
-  by prompt recall. A project note with the same slug shadows the global one.
+  Loaded in every project: `feedback` entries are injected at `SessionStart` (description + first
+  `feedback_excerpt_chars` of body, default 400), other notes are searchable by prompt recall. A project
+  note with the same slug shadows the global one. Keep global notes project-agnostic — a fact about one
+  setup (e.g. a specific gateway or repo) belongs in that project's memory, not global.
   Override the location with `LIVING_MEMORY_GLOBAL_DIR` if needed.
 - **Project skills**: `<project>/.claude/skills/<slug>/SKILL.md`. Frontmatter needs `name` and
   `description`; the description must say **when** to use the skill.
@@ -36,7 +38,7 @@ is to save the right things in the right place and in a form that can be found a
 | --- | --- |
 | Durable fact, decision, measurement or gotcha about **this project**, its code, env or workflow | project memory, type `project` (external docs/URLs: `reference`) |
 | User rule, preference or correction about how to work | memory, type `feedback`, with `**Why:**` and `**How to apply:**` lines — global dir if it applies to every project |
-| Fact true **across all projects** (user's style, machine/OS/GPU, gateways, shell/tool quirks) | global memory dir |
+| Fact true **across all projects** (user's style, machine/OS/GPU, shell/tool quirks) | global memory dir |
 | Repeatable, verified procedure with a clear trigger | project skill `SKILL.md` (update existing one first) |
 | Ephemeral state, task progress, secrets, facts obvious from code/docs | nowhere — not saving is a valid choice |
 

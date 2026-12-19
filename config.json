@@ -31,6 +31,7 @@
   "recall_index_cache": true,
   "recall_threshold_scale": true,
   "memory_review_days": 90,
+  "feedback_excerpt_chars": 400,
 
   "action_recall_mode": "on",
   "action_recall_read_triggers": true,

@@ -438,3 +438,12 @@ def test_audit_memory_flags_expired_stale_unused_dups_and_broken_links(env, monk
     assert {"slug": "broken-link-note", "link": "does-not-exist"} in report["broken_links"]
     text = mc.format_audit(report)
     assert "Expired" in text and "expired-note" in text and "[[does-not-exist]]" in text
+
+
+def test_feedback_block_shows_longer_body_excerpt(env):
+    body = ("The user dislikes the assistant register. " * 4) + "FOLLOW: no emoji, no bullet padding, disagree directly."
+    env.add_memory("style-note", "Talking style: informal Russian colleague", body, mtype="feedback")
+    block = mc.feedback_block(env.memory_dir, 4000, excerpt_chars=400)
+    assert "FOLLOW: no emoji" in block
+    short = mc.feedback_block(env.memory_dir, 4000, excerpt_chars=180)
+    assert "FOLLOW: no emoji" not in short

@@ -69,6 +69,7 @@ DEFAULT_CONFIG = {
     "recall_index_cache": True,
     "recall_threshold_scale": True,
     "memory_review_days": 90,
+    "feedback_excerpt_chars": 400,
     "recall_feedback_enabled": True,
     "recall_feedback_max_events": 25,
     # action-triggered recall (PostToolBatch)
@@ -1469,7 +1470,7 @@ def log_recall_event(ctx: "Ctx", prompt: str, included: list[tuple[str, dict]],
     append_recall_feedback(ctx, rec)
 
 
-def feedback_block(memory_dir: Path, max_chars: int = 8000) -> str:
+def feedback_block(memory_dir: Path, max_chars: int = 8000, excerpt_chars: int = 400) -> str:
     """Compact standing-feedback block: all descriptions first, then short bodies if budget allows."""
     entries = [e for e in read_memory_entries(memory_dir) if e["type"] == "feedback"]
     seen = {e["slug"] for e in entries}
@@ -1495,7 +1496,7 @@ def feedback_block(memory_dir: Path, max_chars: int = 8000) -> str:
         body = strip_provenance(e.get("body") or "")
         if desc and body.lower().startswith(desc.lower()):
             body = body[len(desc):].strip()
-        extra = clip(" ".join(body.split()), 180)
+        extra = clip(" ".join(body.split()), max(0, int(excerpt_chars)))
         if extra and extra.lower() in desc_line.lower():
             extra = ""
         blocks.append({"desc": desc_line, "extra": ("  " + extra) if extra else ""})
