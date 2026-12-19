@@ -1,0 +1,299 @@
+#!/usr/bin/env python3
+"""Background memory extractor run detached from SessionEnd.
+
+Calls a cheap headless Claude model (config `extract_model`, default "haiku")
+to read the finished session transcript and extract durable memories plus
+skill candidates. New memories are written to the native project memory dir;
+skill candidates go to memory/.candidates/skills for review (not promoted
+automatically).
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from memory_core import (
+    Ctx,
+    analyze_transcript,
+    apply_recall_feedback,
+    candidate_skills,
+    clip,
+    contains_secret,
+    extract_json,
+    extract_recall_events,
+    format_recall_events,
+    git_commit,
+    list_skills,
+    mark_session_processed,
+    read_memory_entries,
+    write_memory,
+)
+
+
+def find_claude() -> str | None:
+    exe_name = "claude.exe" if os.name == "nt" else "claude"
+    cand = Path.home() / ".local" / "bin" / exe_name
+    if cand.exists():
+        return str(cand)
+    return shutil.which("claude")
+
+
+def build_prompt(ctx: Ctx, digest: str, recall_events: list[dict] | None = None) -> str:
+    memories = read_memory_entries(ctx.memory_dir)
+    skill_list = list_skills(ctx.project_root)
+    cand = candidate_skills(ctx.memory_dir)
+
+    mem_lines = [f"- {m['slug']} ({m['type']}): {clip(m['description'], 180)}" for m in memories]
+    skill_lines = [f"- {s['name']}: {clip(s['description'], 200)}" for s in skill_list[:100]]
+    cand_lines = [f"- {c['slug']}: {clip(c['description'], 160)}" for c in cand[:50]]
+
+    if recall_events:
+        recall_block = (
+            "Recall usefulness assessment:\n"
+            "Below are automatic memory/skill recalls injected into this session's context, each with the user query, "
+            "the recalled entries, and the assistant's subsequent actions/thinking excerpt.\n"
+            "Each event has a source: prompt (injected after a user message) or action (injected after a tool call); "
+            "for action events judge whether the recalled note was useful for the assistant's next steps.\n"
+            "For EVERY recalled entry judge how it was used:\n"
+            "- used: the assistant actually relied on it (mentioned its fact/path/rule or acted consistently with it); quote brief evidence.\n"
+            "- ignored: no visible effect or off-topic; evidence may be brief.\n"
+            "- misleading: the entry was wrong/stale and caused a mistake or had to be corrected; quote evidence.\n"
+            "Add a concise suggestion for improving that memory/skill's description/keywords/content or recall tuning, "
+            "or an empty string if nothing.\n"
+            "Use the exact event number, kind and ref shown below. Do not invent entries that were not recalled.\n"
+            "<recall_events>\n"
+            f"{format_recall_events(recall_events)}\n"
+            "</recall_events>\n\n"
+        )
+    else:
+        recall_block = (
+            "There were no automatic memory/skill recalls in this session; "
+            "return an empty recall_feedback array.\n\n"
+        )
+
+    return f"""You are a memory extraction worker for the software project at {ctx.project_root}.
+
+Read the session transcript excerpt below and extract ONLY durable knowledge worth keeping for future sessions.
+
+Existing memories (do NOT duplicate or re-create these; new items must cover something not already saved):
+{chr(10).join(mem_lines) if mem_lines else "(none)"}
+
+Existing project skills (do NOT duplicate):
+{chr(10).join(skill_lines) if skill_lines else "(none)"}
+
+Pending skill candidates:
+{chr(10).join(cand_lines) if cand_lines else "(none)"}
+
+Rules:
+- Save durable facts about the project/codebase/workflow, the user's preferences or corrections, verified procedures, and external references.
+- Do NOT save ephemeral task state, progress notes, secrets/credentials, speculation, or things trivially read from code/docs.
+- Prefer 0-3 high-quality memories; empty arrays are a valid answer.
+- For type "feedback" (user rules/preferences) include "**Why:**" and "**How to apply:**" lines in the body.
+- Memory body: concise markdown, max ~1200 chars; include concrete file paths, symbol names, numbers where useful; link related memories as [[slug]] if they exist.
+- Return a skill candidate ONLY for a repeatable, verified multi-step procedure with a clear trigger; at most 1, usually 0. The skill content must be a complete SKILL.md with YAML frontmatter (name, description that states when to use it) and a concise body, max ~2000 chars.
+- Use lowercase kebab-case slugs, unique and not present above.
+
+{recall_block}Return ONLY valid JSON of this exact shape:
+{{
+  "memories": [
+    {{"slug": "kebab-case", "title": "Short Title", "type": "project|reference|feedback|user", "description": "one-line summary", "body": "markdown body"}}
+  ],
+  "skills": [
+    {{"slug": "kebab-case", "description": "When to use ...", "content": "---\\nname: ...\\ndescription: ...\\n---\\n\\n# ..."}}
+  ],
+  "recall_feedback": [
+    {{"event": 1, "kind": "memory|skill", "ref": "exact ref from recall_events", "outcome": "used|ignored|misleading", "evidence": "short quote/summary", "suggestion": "short suggestion or empty"}}
+  ]
+}}
+
+Session transcript excerpt:
+<transcript>
+{digest}
+</transcript>
+"""
+
+
+def call_model(model: str, prompt: str, timeout: int = 180) -> tuple[str | None, str]:
+    claude = find_claude()
+    if not claude:
+        return None, "claude CLI not found"
+    cmd = [
+        claude,
+        "-p",
+        "--safe-mode",
+        "--model", model,
+        "--tools", "",
+        "--no-session-persistence",
+        "--output-format", "json",
+    ]
+    kwargs = {}
+    if os.name == "nt":
+        kwargs["creationflags"] = 0x08000000  # CREATE_NO_WINDOW: no console window for the headless child
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        si.wShowWindow = 0  # SW_HIDE
+        kwargs["startupinfo"] = si
+    try:
+        proc = subprocess.run(
+            cmd,
+            input=prompt.encode("utf-8"),
+            capture_output=True,
+            timeout=timeout,
+            **kwargs,
+        )
+    except subprocess.TimeoutExpired:
+        return None, "timeout"
+    except Exception as exc:
+        return None, f"spawn error: {exc!r}"
+    stdout = proc.stdout.decode("utf-8", errors="replace").strip()
+    stderr = proc.stderr.decode("utf-8", errors="replace").strip()
+    if proc.returncode != 0:
+        return None, f"exit {proc.returncode}: {clip(stderr or stdout, 500)}"
+    # --output-format json returns an array of stream events; the final event
+    # with type="result" carries the assistant text in "result".
+    result_text = stdout
+    try:
+        wrapper = json.loads(stdout)
+        if isinstance(wrapper, list):
+            for item in reversed(wrapper):
+                if isinstance(item, dict) and item.get("type") == "result" and isinstance(item.get("result"), str):
+                    result_text = item["result"]
+                    break
+        elif isinstance(wrapper, dict):
+            if isinstance(wrapper.get("result"), str):
+                result_text = wrapper["result"]
+            elif isinstance(wrapper.get("content"), str):
+                result_text = wrapper["content"]
+    except Exception:
+        pass
+    return result_text, stderr
+
+
+def apply_extraction(ctx: Ctx, data: dict, dry_run: bool = False) -> dict:
+    summary = {"memories_added": [], "skills_candidate": [], "rejected": []}
+    memories = data.get("memories") if isinstance(data.get("memories"), list) else []
+    skills = data.get("skills") if isinstance(data.get("skills"), list) else []
+    existing_slugs = {m["slug"] for m in read_memory_entries(ctx.memory_dir)}
+    existing_skills = {s["slug"] for s in list_skills(ctx.project_root)}
+    cand_dir = ctx.memory_dir / ".candidates" / "skills"
+
+    for item in memories[:5]:
+        if not isinstance(item, dict):
+            continue
+        slug = re.sub(r"[^a-z0-9-]+", "-", str(item.get("slug") or "").lower().replace("_", "-").replace(" ", "-")).strip("-")
+        slug = re.sub(r"-{2,}", "-", slug)[:64]
+        mtype = str(item.get("type") or "reference")
+        desc = " ".join(str(item.get("description") or "").split())[:240]
+        body = str(item.get("body") or "").strip()
+        if len(slug) < 3 or not desc or not body:
+            summary["rejected"].append(f"memory invalid: {slug}")
+            continue
+        if slug in existing_slugs:
+            summary["rejected"].append(f"memory duplicate slug: {slug}")
+            continue
+        if contains_secret(body + "\n" + desc):
+            summary["rejected"].append(f"memory secret-like: {slug}")
+            continue
+        if dry_run:
+            summary["memories_added"].append(slug)
+            continue
+        path = write_memory(ctx.memory_dir, slug, mtype, desc, body, title=str(item.get("title") or ""))
+        if path:
+            existing_slugs.add(slug)
+            summary["memories_added"].append(slug)
+        else:
+            summary["rejected"].append(f"memory write failed: {slug}")
+
+    for item in skills[:2]:
+        if not isinstance(item, dict):
+            continue
+        slug = re.sub(r"[^a-z0-9-]+", "-", str(item.get("slug") or "").lower().replace("_", "-").replace(" ", "-")).strip("-")
+        slug = re.sub(r"-{2,}", "-", slug)[:64]
+        content = str(item.get("content") or "").strip()
+        desc = " ".join(str(item.get("description") or "").split())[:240]
+        if len(slug) < 3 or not content or "---" not in content[:20]:
+            summary["rejected"].append(f"skill invalid: {slug}")
+            continue
+        if slug in existing_skills:
+            summary["rejected"].append(f"skill duplicate: {slug}")
+            continue
+        if contains_secret(content):
+            summary["rejected"].append(f"skill secret-like: {slug}")
+            continue
+        if dry_run:
+            summary["skills_candidate"].append(slug)
+            continue
+        try:
+            cand_dir.mkdir(parents=True, exist_ok=True)
+            target = cand_dir / f"{slug}.md"
+            if not target.exists():
+                marker = f"<!-- skill candidate extracted automatically; review and promote to .claude/skills/{slug}/SKILL.md or delete -->\n"
+                target.write_text(content.rstrip() + "\n\n" + marker, encoding="utf-8", newline="\n")
+                summary["skills_candidate"].append(slug)
+        except Exception as exc:
+            summary["rejected"].append(f"skill write failed: {slug}: {exc!r}")
+
+    if not dry_run and (summary["memories_added"] or summary["skills_candidate"]):
+        git_commit(ctx.memory_dir, f"memory: auto-extract {len(summary['memories_added'])} fact(s)")
+    return summary
+
+
+def main(argv: list[str]) -> int:
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
+    dry_run = "--dry-run" in argv
+    args = [a for a in argv if a != "--dry-run"]
+    if len(args) < 4:
+        print("usage: reflect_bg.py <session_id> <transcript_path> <cwd> [--dry-run]", file=sys.stderr)
+        return 2
+    session_id, transcript_path, cwd = args[1], args[2], args[3]
+    ctx = Ctx(transcript_path=transcript_path, cwd=cwd, session_id=session_id)
+    try:
+        ctx.ensure_memory()
+        stats, digest = analyze_transcript(ctx.transcript_path)
+        if stats["assistant_turns"] < 2 or len(digest.strip()) < 300:
+            ctx.log("reflect_bg: session too small, skipped")
+            if not dry_run:
+                mark_session_processed(ctx, "skipped", "session too small")
+            return 0
+        ctx.log(f"reflect_bg: start session={session_id} stats={stats} model={ctx.config.get('extract_model')}")
+        recall_events: list[dict] = []
+        if ctx.config.get("recall_feedback_enabled", True):
+            recall_events = extract_recall_events(
+                ctx.transcript_path,
+                max_events=int(ctx.config.get("recall_feedback_max_events", 15)),
+            )
+        prompt = build_prompt(ctx, digest, recall_events=recall_events)
+        if dry_run:
+            print(prompt)
+            return 0
+        text, err = call_model(str(ctx.config.get("extract_model", "haiku")), prompt)
+        if text is None:
+            ctx.log(f"reflect_bg: model call failed: {err}")
+            return 1
+        data = extract_json(text)
+        if data is None:
+            ctx.log(f"reflect_bg: could not parse JSON, raw={clip(text, 500)!r}")
+            return 1
+        summary = apply_extraction(ctx, data)
+        if recall_events:
+            feedback_summary = apply_recall_feedback(ctx, data, recall_events)
+            summary["recall_feedback"] = feedback_summary
+            ctx.log(f"reflect_bg: recall events={len(recall_events)} feedback={feedback_summary}")
+        mark_session_processed(ctx, "ok", json.dumps(summary, ensure_ascii=False))
+        ctx.log(f"reflect_bg: done {json.dumps(summary, ensure_ascii=False)}")
+        return 0
+    except Exception as exc:
+        ctx.log(f"reflect_bg error: {exc!r}")
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

@@ -1,0 +1,6 @@
+__pycache__/
+*.py[cod]
+*.tmp
+.living-memory-state/
+# stray nested clone (pending removal)
+living-memory/

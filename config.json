@@ -1,0 +1,53 @@
+{
+  "extract_enabled": true,
+  "extract_model": "haiku",
+
+  "first_nudge_after": 15,
+  "nudge_every": 25,
+  "max_nudges": 3,
+
+  "stop_reflect_enabled": true,
+  "max_stop_reflections": 5,
+  "stop_min_assistant_turns": 6,
+  "stop_min_tool_uses": 12,
+  "stop_min_user_prompts": 3,
+
+  "recall_limit": 2,
+  "recall_max_chars": 1800,
+  "recall_excerpt_chars": 350,
+  "recall_min_score": 10.0,
+  "recall_keep_ratio": 0.6,
+  "recall_skill_limit": 1,
+  "recall_skill_min_score": 9.0,
+  "recall_skill_keep_ratio": 0.6,
+  "recall_max_query_terms": 16,
+  "recall_ref_prior": 1.1,
+  "recall_head_idf_min": 4.0,
+  "recall_head_frac_min": 0.3,
+  "recall_skill_head_idf_min": 2.4,
+  "recall_skill_head_frac_min": 0.45,
+  "recall_body_rare_idf_min": 3.7,
+  "recall_dedup_turns": 20,
+  "recall_index_cache": true,
+
+  "action_recall_mode": "on",
+  "action_recall_read_triggers": true,
+  "action_recall_failure_recall": true,
+  "action_recall_limit": 1,
+  "action_recall_skill_limit": 0,
+  "action_recall_max_chars": 800,
+  "action_recall_excerpt_chars": 280,
+  "action_recall_min_score": 8.0,
+  "action_recall_keep_ratio": 0.75,
+  "action_recall_cooldown_seconds": 60,
+  "action_recall_max_per_turn": 2,
+  "action_recall_max_per_session": 8,
+  "action_recall_session_chars": 4000,
+  "action_recall_max_fuzzy_doc_bytes": 20000,
+
+  "feedback_max_chars": 8500,
+  "session_start_max_chars": 9500,
+
+  "recall_feedback_enabled": true,
+  "recall_feedback_max_events": 25
+}

@@ -1,0 +1,36 @@
+---
+description: Consolidate memory files, review skill candidates, audit project skills, and digest unprocessed sessions
+argument-hint: [--all] [--since-hours N]
+---
+
+Run a memory consolidation pass ("dream") for this project.
+
+0. First digest unprocessed Claude Code sessions (SessionEnd extractor may have missed some; the current running session is skipped by default). Run:
+
+   ```bash
+   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/dream_sessions.py" $ARGUMENTS
+   ```
+
+   By default it checks sessions modified in the last 24 hours and skips transcripts already present in the per-project ledger; pass `--all` to consider every unprocessed session. It extracts facts into memory and skill candidates via the configured cheap model. Report what it processed.
+1. List all memory files (helper: `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/memory_core.py" list`) in the project memory dir (shown in the SessionStart living-memory block, normally `~/.claude/projects/<slug>/memory/`).
+2. Deduplicate and merge overlapping memories; fix stale or contradicted facts; tighten descriptions; add `[[links]]` between related files; keep `MEMORY.md` in sync (one line per file: `- [Title](file.md) — hook`). Delete an obsolete memory file and its index line if it is clearly superseded (do not delete user rules without asking). For architecture-map memories, check `paths:` triggers matched the current tree:
+   ```bash
+   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/memory_core.py" triggers
+   ```
+   Fix or remove `STALE` globs; fix `DIRS` globs that match only directories (append `/**` or list files); use `auto_recall: false` only for catch-all/meta memories that should not be auto-injected, and `failure_recall: false` for notes whose error-code examples should not drive failure recall.
+3. Review automatic recall feedback (logs of what recall injected and how the assistant used it). Run:
+
+   ```bash
+   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/recall_feedback_report.py"
+   ```
+
+   The JSONL source is `<project-state-dir>/recall-feedback.jsonl` (recall events with hits including zero-hit prompts, plus usefulness judgements `used|ignored|misleading` from the SessionEnd assessor). Events and judgements carry `source: prompt|action`; action events also have `trigger: path|failure`, `tool`, `action_query`, and shadow-mode hits have `shadow: true`. The report breaks down counts by source/trigger. Act on it:
+   - repeatedly `ignored` entries → tighten the description/trigger keywords (or demote/remove if clearly obsolete and not a user rule);
+   - `misleading` entries → fix the stale/wrong fact or its description; use the evidence quote;
+   - non-empty `suggestion` values → apply when they are safe and concrete;
+   - action `path` hits that were ignored repeatedly → narrow/remove `paths:` globs; action `failure` hits ignored/misleading → check the error-code gate or description keywords; shadow events show what would be injected if enabled;
+   - zero-hit prompts → check whether an existing memory/skill just lacks keywords (improve its description) or a durable fact is missing (add it); ignore one-off task-specific prompts.
+   Do not delete `feedback`/user-rule memories or memories with `used` judgements without asking. If you tune recall logic in `memory_core.py` (tokenization, scoring, thresholds), validate against `tools/memory_recall_eval.py` when present.
+4. Review skill candidates in `<memory>/.candidates/skills/`: for each, promote it to `<project>/.claude/skills/<slug>/SKILL.md` if it is a correct, repeatable procedure with a good "when to use" description, otherwise delete the candidate.
+5. Audit existing project skills (`python3 "${CLAUDE_PLUGIN_ROOT}/scripts/memory_core.py" skills`): fix outdated paths/facts, merge duplicates, improve descriptions so they are discoverable, remove clearly dead skills only after confirming they are outdated.
+6. Report concisely what changed, including recall-feedback changes and any unresolved zero-hit topics.

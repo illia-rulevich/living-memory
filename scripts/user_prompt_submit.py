@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""UserPromptSubmit hook: recall relevant memories/skills for the current prompt."""
+import json
+import sys
+
+from memory_core import (
+    Ctx,
+    clip,
+    format_recall,
+    format_recall_notice,
+    load_recall_state,
+    log_recall_event,
+    recall_mark_seen,
+    recall_seen_recent,
+    recall_state_enabled,
+    save_recall_state,
+    search_memory,
+    search_skills,
+)
+
+
+def read_event() -> dict:
+    try:
+        raw = sys.stdin.buffer.read().decode("utf-8", errors="replace").strip()
+        return json.loads(raw) if raw else {}
+    except Exception:
+        return {}
+
+
+def main() -> int:
+    event = read_event()
+    try:
+        prompt = str(event.get("prompt") or "").strip()
+        if not prompt or prompt.startswith(("/", "<command-message>", "<command-name>")):
+            return 0
+        ctx = Ctx(event)
+        ctx.ensure_memory()
+        cfg = ctx.config
+        limit = int(cfg.get("recall_limit", 2))
+        skill_limit = int(cfg.get("recall_skill_limit", 1))
+        max_chars = int(cfg.get("recall_max_chars", 1600))
+        excerpt_chars = int(cfg.get("recall_excerpt_chars", 350))
+        state_enabled = recall_state_enabled(ctx)
+        state = None
+        if state_enabled:
+            state = load_recall_state(ctx)
+            state["turn"] = int(state.get("turn", 0)) + 1
+            state["last_prompt"] = clip(prompt, 300)
+
+        # Fetch a few extra candidates so dedup of already-shown entries can backfill.
+        memories = search_memory(
+            prompt, ctx.memory_dir, limit=limit + 4, cfg=cfg, state_dir=ctx.state_dir,
+        )
+        if state is not None:
+            memories = [
+                m for m in memories
+                if not recall_seen_recent(state, "memory", m["slug"], int(m.get("mtime_ns") or 0), cfg)
+            ]
+        memories = memories[:max(0, limit)]
+
+        skills = search_skills(
+            prompt, ctx.project_root, limit=skill_limit + 2, cfg=cfg, state_dir=ctx.state_dir,
+        )
+        if state is not None:
+            skills = [
+                s for s in skills
+                if not recall_seen_recent(state, "skill", s["slug"], 0, cfg)
+            ]
+        skills = skills[:max(0, skill_limit)]
+
+        included: list[tuple[str, dict]] = []
+        recall = format_recall(
+            memories, skills, max_chars=max_chars, query=prompt, included=included,
+            excerpt_chars=excerpt_chars,
+        )
+        if state is not None:
+            for kind, entry in included:
+                recall_mark_seen(state, kind, entry, "prompt")
+            save_recall_state(ctx, state)
+        if cfg.get("recall_feedback_enabled", True) and ctx.transcript_path:
+            try:
+                log_recall_event(ctx, prompt, included, source="prompt", trigger="prompt")
+            except Exception as exc:
+                ctx.log(f"user_prompt_submit feedback log error: {exc!r}")
+        if not recall:
+            return 0
+        out = {
+            "hookSpecificOutput": {
+                "hookEventName": "UserPromptSubmit",
+                "additionalContext": recall,
+            }
+        }
+        notice = format_recall_notice(included)
+        if notice:
+            out["systemMessage"] = notice
+        sys.stdout.write(json.dumps(out, ensure_ascii=True))
+    except Exception as exc:
+        try:
+            Ctx(event).log(f"user_prompt_submit error: {exc!r}")
+        except Exception:
+            pass
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
