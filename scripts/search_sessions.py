@@ -34,7 +34,8 @@ def parse_terms(query: str) -> list[str]:
 
 
 def slugify(path: str | Path) -> str:
-    return re.sub(r"[:\\/]", "-", str(Path(path).resolve()))
+    # Same rule as Claude Code's project directory name: every non-alphanumeric char -> "-"
+    return re.sub(r"[^A-Za-z0-9]", "-", str(Path(path).resolve()))
 
 
 def make_snippet(text: str, terms: list[str], context: int) -> str:

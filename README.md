@@ -1,1 +1,53 @@
 # living-memory
+
+A self-evolving project memory plugin for Claude Code: persistent memory files with BM25F recall,
+automatic hook-driven injection (prompt recall, path/failure action recall), reflection nudges,
+and background extraction of durable facts and skill candidates at session end.
+
+## What it does
+
+- **Memory** lives in the project's native auto-memory directory (`~/.claude/projects/<slug>/memory/`,
+  one fact per `.md` file + `MEMORY.md` index, auto-committed to git).
+- **Prompt recall** (`UserPromptSubmit`) retrieves relevant memories and project skills for each prompt
+  and injects compact excerpts under a character budget.
+- **Action recall** (`PostToolBatch`) fires deterministically on memory `paths:` globs (file read/edit)
+  or classified shell failures, at most one note per batch.
+- **Reflection** (`PostToolUse`, `Stop`) nudges saving learnings and asks for reflection at the end of
+  substantive iterations that saved nothing.
+- **SessionEnd** runs a cheap headless model over the transcript to extract new memories, skill
+  candidates (reviewed manually), and usefulness judgements for every recall that was injected.
+
+## Install
+
+Local development (auto-loads as `living-memory@skills-dir` next session):
+
+```bash
+ln -s "$(pwd)" ~/.claude/skills/living-memory
+```
+
+Or per session: `claude --plugin-dir /path/to/living-memory`.
+
+## Commands
+
+- `/living-memory:reflect` — consolidate the current session into memory and skills.
+- `/living-memory:dream` — digest unprocessed sessions, dedupe memory, review recall feedback and skill candidates.
+- `/living-memory:recall <query>` — search memory and skills.
+- `/living-memory:search-sessions <query>` — search past Claude Code and OmO session transcripts.
+
+## Configuration
+
+Defaults in `config.json`; per-project overrides in `<project>/.claude/living-memory.json`.
+Recall IDF/score thresholds scale with corpus size (`recall_threshold_scale`, default on) so the
+defaults calibrated on ~80 notes behave consistently on smaller and larger memories.
+
+## Tests
+
+```bash
+python3 -m pytest                      # unit + hook integration + simulated e2e (no network)
+LIVING_MEMORY_LIVE_E2E=1 python3 -m pytest tests/test_live_e2e.py -v   # real Claude Code + plugin
+python3 tools/memory_recall_eval.py --memory-dir <dir> --queries <jsonl>  # offline recall quality
+```
+
+The test-suite uses pytest and runs every hook script as a subprocess with synthetic Claude Code
+hook payloads in an isolated tmp project; the LLM extractor is replaced by a fake `claude` executable.
+Live e2e runs real `claude --plugin-dir` sessions inside a temporary `CLAUDE_CONFIG_DIR`.

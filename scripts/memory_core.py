@@ -165,8 +165,10 @@ def load_config(project_root: Path | None = None) -> dict:
 
 
 def slugify_project(cwd: str) -> str:
+    # Claude Code maps every non-alphanumeric character of the project path to "-"
+    # (dots and underscores included), not just path separators.
     p = str(Path(cwd).resolve())
-    return re.sub(r"[:\\/]", "-", p)
+    return re.sub(r"[^A-Za-z0-9]", "-", p)
 
 
 def find_project_root(cwd: str | Path) -> Path:
