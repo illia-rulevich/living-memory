@@ -69,6 +69,7 @@ DEFAULT_CONFIG = {
     "recall_index_cache": True,
     "recall_threshold_scale": True,
     "memory_review_days": 90,
+    "memory_index_top_n": 150,
     "feedback_excerpt_chars": 400,
     "recall_feedback_enabled": True,
     "recall_feedback_max_events": 25,
@@ -441,6 +442,9 @@ def read_memory_entries(memory_dir: Path) -> list[dict]:
         failure_recall = fm.get("failure_recall", True)
         if isinstance(failure_recall, str):
             failure_recall = failure_recall.strip().lower() not in ("false", "no", "0", "off")
+        pin_index = fm.get("pin_index", False)
+        if isinstance(pin_index, str):
+            pin_index = pin_index.strip().lower() in ("true", "yes", "1", "on")
         failure_codes = fm.get("failure_codes") or []
         failure_triggers = fm.get("failure_triggers") or []
         if isinstance(failure_codes, str):
@@ -465,6 +469,7 @@ def read_memory_entries(memory_dir: Path) -> list[dict]:
             "failure_triggers": [str(x) for x in failure_triggers if str(x).strip()],
             "expires": str(fm.get("expires") or "").strip(),
             "verified": str(fm.get("verified") or "").strip(),
+            "pin_index": bool(pin_index),
         })
     return entries
 
@@ -2328,6 +2333,113 @@ def format_audit(report: dict) -> str:
     return "\n".join(lines)
 
 
+INDEX_LINK_RE = re.compile(r"^\s*[-*]\s*\[([^\]]+)\]\(([^)#]+\.md)\)\s*(?:[—–-]{1,2}\s*)?(.*)$")
+
+
+def _index_line_for(e: dict, existing: dict[str, str]) -> str:
+    if e["slug"] in existing:
+        return existing[e["slug"]]
+    name = str(e.get("name") or e["slug"])
+    title = name if name != e["slug"] else e["slug"].replace("-", " ")
+    desc = " ".join(str(e.get("description") or "").split())[:140]
+    return f"- [{title[:80]}]({e['slug']}.md) — {desc}"
+
+
+def curate_index(memory_dir: Path, state_dir: Path | None = None, top_n: int = 150,
+                 dry_run: bool = False) -> dict:
+    """Rebuild MEMORY.md as a usage-ranked hot list of at most top_n notes.
+
+    Claude Code injects MEMORY.md at session start but caps it at ~200 lines, so this
+    keeps the most useful/recent notes in it and moves the full list to the dotfile
+    `.index-full.md` (not loaded natively and skipped by the memory reader).
+    Existing index lines are preserved verbatim; non-index lines (headings, prose,
+    links to files outside the memory dir) stay in place at the top. Ranking key:
+    pinned (`pin_index: true` or `ref-*` slug) first, then
+    used*3 + recalled - ignored*2 - misleading*4, then file mtime.
+    """
+    entries = read_memory_entries(memory_dir)
+    by_slug = {e["slug"]: e for e in entries}
+    stats = _feedback_stats(state_dir) if state_dir is not None else {}
+    idx_path = Path(memory_dir) / "MEMORY.md"
+    old_text = idx_path.read_text(encoding="utf-8", errors="replace") if idx_path.exists() else ""
+    existing: dict[str, str] = {}
+    keep: list[str] = []
+    for ln in old_text.splitlines():
+        m = INDEX_LINK_RE.match(ln)
+        if m:
+            target = m.group(2).strip()
+            slug = target[:-3] if target.endswith(".md") else target
+            if slug in by_slug:
+                existing.setdefault(slug, ln)
+                continue
+        keep.append(ln)
+    while keep and not keep[-1].strip():
+        keep.pop()
+    before_lines = sum(1 for ln in old_text.splitlines() if ln.strip())
+
+    def score(e: dict) -> tuple:
+        slug = e["slug"]
+        st = stats.get(slug.lower()) or {}
+        val = (int(st.get("used", 0)) * 3 + int(st.get("recalled", 0))
+               - int(st.get("ignored", 0)) * 2 - int(st.get("misleading", 0)) * 4)
+        pinned = bool(e.get("pin_index")) or slug.lower().startswith("ref-")
+        return (1 if pinned else 0, val, int(e.get("mtime_ns") or 0))
+
+    ranked = sorted(entries, key=score, reverse=True)
+    top_n = max(0, int(top_n))
+    hot = ranked[:top_n]
+    overflow = ranked[top_n:]
+    hot_lines = [_index_line_for(e, existing) for e in hot]
+    overflow_lines = [_index_line_for(e, existing) for e in overflow]
+
+    new_lines = (list(keep) + [""] if keep else []) + hot_lines
+    new_text = ("\n".join(new_lines).rstrip() + "\n") if new_lines else ""
+    full_lines = (list(keep) + [""] if keep else []) + hot_lines + overflow_lines
+    full_text = ("\n".join(full_lines).rstrip() + "\n") if full_lines else ""
+
+    changed = new_text != old_text
+    if not dry_run:
+        idx_path.write_text(new_text, encoding="utf-8", newline="\n")
+        (Path(memory_dir) / ".index-full.md").write_text(full_text, encoding="utf-8", newline="\n")
+    return {
+        "total_entries": len(entries),
+        "top_n": top_n,
+        "hot": [e["slug"] for e in hot],
+        "overflow": [e["slug"] for e in overflow],
+        "index_lines_before": before_lines,
+        "index_lines_after": len(hot_lines),
+        "changed": changed,
+        "dry_run": dry_run,
+        "top_scores": [
+            {"slug": e["slug"], "used": int((stats.get(e["slug"].lower()) or {}).get("used", 0)),
+             "recalled": int((stats.get(e["slug"].lower()) or {}).get("recalled", 0)),
+             "ignored": int((stats.get(e["slug"].lower()) or {}).get("ignored", 0)),
+             "misleading": int((stats.get(e["slug"].lower()) or {}).get("misleading", 0))}
+            for e in hot[:20]
+        ],
+    }
+
+
+def format_curate(report: dict) -> str:
+    lines = [
+        f"MEMORY.md curation: entries={report['total_entries']} top_n={report['top_n']} "
+        f"hot={len(report['hot'])} overflow={len(report['overflow'])} "
+        f"lines {report['index_lines_before']} -> {report['index_lines_after']}"
+        + (" (dry run)" if report["dry_run"] else "")
+    ]
+    if report["hot"]:
+        lines.append("Hot list (usage-ranked, pinned first):")
+        for it in report["top_scores"][:15]:
+            lines.append(
+                f"  - {it['slug']}: used={it['used']} recalled={it['recalled']} "
+                f"ignored={it['ignored']} misleading={it['misleading']}"
+            )
+    if report["overflow"]:
+        lines.append(f"Moved to .index-full.md (still searchable via recall): {', '.join(report['overflow'][:20])}"
+                     + (" ..." if len(report["overflow"]) > 20 else ""))
+    return "\n".join(lines)
+
+
 def extract_json(text: str) -> dict | None:
     if not text:
         return None
@@ -2370,7 +2482,7 @@ def main(argv: list[str]) -> int:
     except Exception:
         pass
     if len(argv) < 2:
-        print("usage: memory_core.py search <query> | list | skills | triggers | audit [--json]", file=sys.stderr)
+        print("usage: memory_core.py search <query> | list | skills | triggers | audit [--json] | reindex [--top N] [--dry-run] [--json]", file=sys.stderr)
         return 2
     cmd = argv[1]
     cwd = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
@@ -2404,11 +2516,27 @@ def main(argv: list[str]) -> int:
             for e in read_memory_entries(gdir):
                 print(f"[{e['type']}·global] {e['slug']} — {e['description']}")
         return 0
-    if cmd == "audit":
+    if cmd in ("audit", "reindex"):
         state_dir = proj_dir / ".living-memory-state"
         env_state = os.environ.get("LIVING_MEMORY_STATE_DIR")
         if env_state:
             state_dir = Path(env_state)
+    if cmd == "reindex":
+        top_n = int(load_config(root).get("memory_index_top_n", 150))
+        rest = argv[2:]
+        if "--top" in rest:
+            try:
+                top_n = int(rest[rest.index("--top") + 1])
+            except Exception:
+                print("usage: memory_core.py reindex [--top N] [--dry-run] [--json]", file=sys.stderr)
+                return 2
+        report = curate_index(memory_dir, state_dir=state_dir, top_n=top_n, dry_run="--dry-run" in rest)
+        if "--json" in rest:
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+        else:
+            print(format_curate(report))
+        return 0
+    if cmd == "audit":
         report = audit_memory(memory_dir, state_dir=state_dir,
                               review_days=int(load_config(root).get("memory_review_days", 90)))
         if "--json" in argv[2:]:

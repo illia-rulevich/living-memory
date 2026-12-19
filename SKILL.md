@@ -70,7 +70,8 @@ New lines are inserted at the top (existing lines are never rewritten); Claude C
 `MEMORY.md` into context at session start but caps it at ~200 lines. Treat `MEMORY.md` as a curated
 hot list (important/recent notes), not a complete catalog: the long tail lives in the `.md` files and
 is reachable through recall and `/living-memory:recall <query>` / `memory_core.py search`. If audit
-reports >200 lines, `/dream` should curate the list.
+reports >200 lines, `/dream` rebuilds it with `memory_core.py reindex` (usage-ranked hot list, `pin_index: true`
+/ `ref-*` pinned first; overflow moves to the dotfile `.index-full.md` that is not loaded into context).
 
 - **`description` is the retrieval key, not a title.** BM25F weighs name/slug 3×, description 2.5×,
   body 1×. Include the terms a user would actually write (Russian *and* English names, synonyms,

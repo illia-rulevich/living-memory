@@ -508,3 +508,62 @@ def test_audit_warns_when_memory_index_over_cap(env):
     report = mc.audit_memory(env.memory_dir)
     assert report["index_lines"] > 200
     assert "MEMORY.md is longer than ~200 lines" in mc.format_audit(report)
+
+
+def test_curate_index_usage_ranked_hot_list_and_overflow(env, tmp_path):
+    # entries with different usage
+    env.add_memory("a-used", "Most used note", "body a")
+    env.add_memory("b-mixed", "Mixed note", "body b")
+    env.add_memory("c-ignored", "Noisy note", "body c")
+    env.add_memory("d-fresh", "Fresh unused note", "body d")
+    env.add_memory("ref-map", "Architecture map", "body ref")
+    env.add_memory("pinned-note", "Must stay visible", "body pinned", extra_fm="pin_index: true\n")
+    env.memory_dir.mkdir(parents=True, exist_ok=True)
+    env.state_dir.mkdir(parents=True, exist_ok=True)
+    recs = []
+    for _ in range(3):
+        recs.append({"event": "judgement", "slug": "a-used", "outcome": "used"})
+        recs.append({"event": "recall", "hits": [{"slug": "a-used"}]})
+    recs += [
+        {"event": "judgement", "slug": "b-mixed", "outcome": "used"},
+        {"event": "judgement", "slug": "b-mixed", "outcome": "ignored"},
+        {"event": "judgement", "slug": "c-ignored", "outcome": "ignored"},
+        {"event": "judgement", "slug": "c-ignored", "outcome": "ignored"},
+        {"event": "judgement", "slug": "c-ignored", "outcome": "misleading"},
+    ]
+    (env.state_dir / "recall-feedback.jsonl").write_text(
+        "\n".join(json.dumps(r) for r in recs) + "\n", encoding="utf-8")
+    # foreign MEMORY.md content: heading, prose, dangling link, custom line for a-used
+    idx = env.memory_dir / "MEMORY.md"
+    idx.write_text(
+        "# My project memory\n\nSome preamble written by the user.\n"
+        "- [Dangling](missing-file.md) — points to a file that does not exist\n"
+        "- [Custom A title](a-used.md) — my own wording\n",
+        encoding="utf-8",
+    )
+    report = mc.curate_index(env.memory_dir, state_dir=env.state_dir, top_n=3, dry_run=True)
+    assert idx.read_text(encoding="utf-8").startswith("# My project memory")  # dry run untouched
+    assert report["dry_run"] and len(report["hot"]) == 3 and len(report["overflow"]) == 3
+    # pinned entries first, then highest usage score
+    hot = report["hot"]
+    assert set(hot[:2]) == {"ref-map", "pinned-note"}
+    assert hot[2] == "a-used"
+
+    report2 = mc.curate_index(env.memory_dir, state_dir=env.state_dir, top_n=3)
+    assert not report2["dry_run"]
+    text = idx.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    assert lines[0] == "# My project memory"
+    assert "Some preamble written by the user." in text
+    assert "- [Dangling](missing-file.md) — points to a file that does not exist" in text
+    assert "- [Custom A title](a-used.md) — my own wording" in text  # existing line verbatim
+    hot_section = [l for l in lines if l.startswith("- [") and "missing-file.md" not in l]
+    assert len(hot_section) == 3
+    full = (env.memory_dir / ".index-full.md").read_text(encoding="utf-8")
+    for slug in ("a-used", "b-mixed", "c-ignored", "d-fresh", "ref-map", "pinned-note"):
+        assert f"({slug}.md)" in full
+    # dotfile is not treated as a memory note
+    assert ".index-full" not in {e["slug"] for e in mc.read_memory_entries(env.memory_dir)}
+    # idempotent
+    report3 = mc.curate_index(env.memory_dir, state_dir=env.state_dir, top_n=3)
+    assert report3["changed"] is False

@@ -23,6 +23,12 @@ Run a memory consolidation pass ("dream") for this project.
    python3 "${CLAUDE_PLUGIN_ROOT}/scripts/memory_core.py" triggers
    ```
    Fix or remove `STALE` globs; fix `DIRS` globs that match only directories (append `/**` or list files); use `auto_recall: false` only for catch-all/meta memories that should not be auto-injected, and `failure_recall: false` for notes whose error-code examples should not drive failure recall.
+   If `audit` reports MEMORY.md longer than ~200 lines (Claude Code injects only the first ~200), rebuild it as a usage-ranked hot list (pinned `ref-*`/`pin_index: true` first, then used/recalled vs ignored/misleading, then recency; overflow goes to the dotfile `.index-full.md`, still reachable via recall):
+   ```bash
+   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/memory_core.py" reindex --dry-run
+   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/memory_core.py" reindex
+   ```
+   Review the dry run first; set `pin_index: true` on notes that must always stay in the hot list.
 3. Review automatic recall feedback (logs of what recall injected and how the assistant used it). Run:
 
    ```bash
