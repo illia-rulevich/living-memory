@@ -67,6 +67,7 @@ DEFAULT_CONFIG = {
     "recall_body_rare_idf_min": 3.7,
     "recall_dedup_turns": 20,
     "recall_index_cache": True,
+    "recall_threshold_scale": True,
     "recall_feedback_enabled": True,
     "recall_feedback_max_events": 25,
     # action-triggered recall (PostToolBatch)
@@ -351,7 +352,15 @@ def parse_frontmatter(text: str) -> tuple[dict, str]:
                 cur_key = None
                 i += 1
                 continue
-            fm[key] = val.strip("'\"") if not (val.startswith('"') and val.endswith('"')) else json.loads(val)
+            if val.startswith('"') and val.endswith('"'):
+                try:
+                    fm[key] = json.loads(val)
+                except Exception:
+                    # Malformed quoted scalar (e.g. unescaped backslashes): keep raw text
+                    # instead of failing the whole file.
+                    fm[key] = val[1:-1]
+            else:
+                fm[key] = val.strip("'\"")
             cur_key = key
             i += 1
             continue
@@ -384,7 +393,14 @@ def read_memory_entries(memory_dir: Path) -> list[dict]:
             text = path.read_text(encoding="utf-8", errors="replace")
         except Exception:
             continue
-        fm, body = parse_frontmatter(text)
+        try:
+            fm, body = parse_frontmatter(text)
+        except Exception:
+            fm, body = {}, text
+        try:
+            st = path.stat()
+        except OSError:
+            continue
         paths = fm.get("paths") or []
         triggers = fm.get("triggers") or []
         if isinstance(paths, str):
@@ -410,9 +426,9 @@ def read_memory_entries(memory_dir: Path) -> list[dict]:
             "type": memory_type(fm),
             "body": body.strip(),
             "path": path,
-            "mtime": path.stat().st_mtime,
-            "mtime_ns": path.stat().st_mtime_ns,
-            "size": path.stat().st_size,
+            "mtime": st.st_mtime,
+            "mtime_ns": st.st_mtime_ns,
+            "size": st.st_size,
             "paths": [str(x) for x in paths if str(x).strip()],
             "triggers": [str(x) for x in triggers if str(x).strip()],
             "auto_recall": bool(auto_recall),
@@ -923,6 +939,20 @@ def _rank_index(index: dict, query: str, cfg: dict, kind: str) -> list[dict]:
     skill_head_frac_min = float(cfg.get("recall_skill_head_frac_min", 0.45))
     body_rare_idf_min = float(cfg.get("recall_body_rare_idf_min", 3.7))
     ref_prior = float(cfg.get("recall_ref_prior", 1.10))
+    if cfg.get("recall_threshold_scale", True):
+        # IDF and score thresholds are absolute numbers, but IDF grows with the
+        # corpus size (N): at small N nothing can reach a threshold calibrated on
+        # a larger corpus, and at large N the same threshold admits noise.
+        # Scale them by idf_max(N) relative to the size the defaults were
+        # calibrated at (memory: ~81 notes, idf_max 4.0; skills: ~16, 2.4).
+        idf_max = math.log(1.0 + (n_docs - 0.5) / 1.5) if n_docs > 1 else 0.0
+        ref_idf = skill_head_idf_min if is_skill else 4.0
+        if ref_idf > 0:
+            scale = max(idf_max, 0.25) / ref_idf
+            floor *= scale
+            head_idf_min *= scale
+            skill_head_idf_min *= scale
+            body_rare_idf_min *= scale
     total_q_idf = sum(pt["idf"] for pt in prepared) or 1.0
 
     candidates: list[dict] = []

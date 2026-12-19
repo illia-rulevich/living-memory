@@ -29,6 +29,7 @@
   "recall_body_rare_idf_min": 3.7,
   "recall_dedup_turns": 20,
   "recall_index_cache": true,
+  "recall_threshold_scale": true,
 
   "action_recall_mode": "on",
   "action_recall_read_triggers": true,

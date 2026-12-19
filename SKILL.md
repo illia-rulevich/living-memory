@@ -73,6 +73,10 @@ The plugin keeps a persistent, self-evolving memory for each project and makes p
   (`recall_head_idf_min`, `recall_head_frac_min`, `recall_body_rare_idf_min`, `recall_skill_head_*`).
   Applies `recall_max_chars`, deduplicates already-shown entries within `recall_dedup_turns`, and logs the
   actual injected hits (including zero-hit prompts) to `recall-feedback.jsonl`.
+  With `recall_threshold_scale` (default true) the absolute IDF and score thresholds are scaled by
+  `idf_max(N) / ref` (memory ref 4.0 ≈ 81 notes, skills ref 2.4 ≈ 16 skills), so selectivity stays
+  roughly constant as the memory corpus grows or shrinks; set it to false to use raw threshold values.
+  Validate threshold changes offline with `python3 tools/memory_recall_eval.py --memory-dir <dir> --queries <jsonl>`.
 - `PostToolBatch` (`action_recall.py`): selective, throttled action recall — silent unless one of two
   deterministic lanes hits:
   1. **path trigger** — `Read|Write|Edit|MultiEdit|NotebookEdit` on a project file matching a memory's
