@@ -30,6 +30,7 @@
   "recall_dedup_turns": 20,
   "recall_index_cache": true,
   "recall_threshold_scale": true,
+  "memory_review_days": 90,
 
   "action_recall_mode": "on",
   "action_recall_read_triggers": true,

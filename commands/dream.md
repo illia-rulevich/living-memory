@@ -13,7 +13,12 @@ Run a memory consolidation pass ("dream") for this project.
 
    By default it checks sessions modified in the last 24 hours and skips transcripts already present in the per-project ledger; pass `--all` to consider every unprocessed session. It extracts facts into memory and skill candidates via the configured cheap model. Report what it processed.
 1. List all memory files (helper: `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/memory_core.py" list`) in the project memory dir (shown in the SessionStart living-memory block, normally `~/.claude/projects/<slug>/memory/`).
-2. Deduplicate and merge overlapping memories; fix stale or contradicted facts; tighten descriptions; add `[[links]]` between related files; keep `MEMORY.md` in sync (one line per file: `- [Title](file.md) — hook`). Delete an obsolete memory file and its index line if it is clearly superseded (do not delete user rules without asking). For architecture-map memories, check `paths:` triggers matched the current tree:
+2. Deduplicate and merge overlapping memories; fix stale or contradicted facts; tighten descriptions; add `[[links]]` between related files; keep `MEMORY.md` in sync (one line per file: `- [Title](file.md) — hook`). Delete an obsolete memory file and its index line if it is clearly superseded (do not delete user rules without asking). Also check global memory (`~/.claude/living-memory/global/`, cross-project facts) and promote facts that are true across all projects.
+   Run the hygiene audit first and use its output:
+   ```bash
+   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/memory_core.py" audit
+   ```
+   Re-verify or delete expired/stale notes (or refresh `verified:`), merge near-duplicates, fix broken `[[links]]`, and tighten description/triggers of notes recalled repeatedly but never used. For architecture-map memories, check `paths:` triggers matched the current tree:
    ```bash
    python3 "${CLAUDE_PLUGIN_ROOT}/scripts/memory_core.py" triggers
    ```

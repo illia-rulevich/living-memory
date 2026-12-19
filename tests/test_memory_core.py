@@ -348,3 +348,93 @@ def test_session_ledger_roundtrip(env):
     # transcript grows -> must be treated as unprocessed again
     env.append_transcript({"type": "user", "message": {"content": "more"}})
     assert not mc.is_session_processed(ctx)
+
+
+# ---------------------------------------------------------------------------
+# global memory, related links, feedback dedupe, audit
+
+def test_global_memory_is_recalled_and_shadowed_by_project(env, monkeypatch):
+    monkeypatch.setenv("LIVING_MEMORY_GLOBAL_DIR", str(env.global_dir))
+    env.add_global_memory("gateway-models", "OpenCode gateway serves deepseek-v4.1-flash, not Anthropic defaults",
+                          "Use deepseek-v4.1-flash through the gateway.")
+    env.add_memory("lora-rank-collapse", "LoRA rank collapse diagnostics", "rank-1 truncation reproduces failure")
+    cfg = rank_cfg()
+    res = mc.rank_memory_entries("gateway anthropic defaults flash не подходит", env.memory_dir, cfg=cfg,
+                                 limit=3, state_dir=env.memory_dir)
+    assert [m["slug"] for m in res] == ["gateway-models"]
+    assert res[0]["scope"] == "global"
+    # project note with same slug wins over the global one
+    env.add_memory("gateway-models", "Project override: gateway-models uses deepseek-v4.1-flash", "Project-specific gateway notes.")
+    res2 = mc.rank_memory_entries("gateway deepseek-v4.1-flash", env.memory_dir, cfg=cfg,
+                                  limit=3, state_dir=env.memory_dir)
+    assert len(res2) == 1 and res2[0]["scope"] == "project"
+
+
+def test_feedback_block_includes_global_feedback(env, monkeypatch):
+    monkeypatch.setenv("LIVING_MEMORY_GLOBAL_DIR", str(env.global_dir))
+    env.add_global_memory("global-style", "Answer in informal Russian colleague tone", "Be direct.", mtype="feedback")
+    env.add_memory("local-style", "Use metric units", "Always metric.", mtype="feedback")
+    block = mc.feedback_block(env.memory_dir, 4000)
+    assert "informal Russian colleague tone" in block
+    assert "Use metric units" in block
+
+
+def test_extract_links_and_format_recall_shows_path_and_related():
+    assert mc.extract_links("See [[alpha-note]] and [[Beta_Note]] and again [[alpha-note]], not [single]") == [
+        "alpha-note", "beta_note"]
+    mem = {"slug": "a", "name": "a", "type": "project", "description": "Desc",
+           "body": "Body without links in excerpt window " * 5, "path": Path("/tmp/a.md"),
+           "related": ["b-note", "a"]}
+    out = mc.format_recall([mem], [], max_chars=600, query="body", include_paths=True, excerpt_chars=80)
+    assert "Full note: /tmp/a.md" in out
+    assert "Related notes: [[b-note]]" in out
+    assert "[[a]]" not in out  # self-link dropped
+
+
+def test_apply_recall_feedback_skips_duplicate_judgements(env):
+    recall_text = (
+        mc.RECALL_MARKER + " for this prompt:\n"
+        "- [project] lora-rank-collapse: LoRA rank collapse\n"
+    )
+    env.write_transcript([
+        {"type": "user", "message": {"content": "почему lora rank collapse"}},
+        {"type": "attachment", "attachment": {"type": "hook_additional_context", "content": [recall_text]}},
+    ])
+    events = mc.extract_recall_events(env.transcript, max_events=10)
+    ctx = mc.Ctx(env.event(), session_id=env.session_id)
+    data = {"recall_feedback": [{"event": 1, "kind": "memory", "ref": "lora-rank-collapse",
+                                  "outcome": "used", "evidence": "e", "suggestion": ""}]}
+    first = mc.apply_recall_feedback(ctx, data, events)
+    second = mc.apply_recall_feedback(ctx, data, events)
+    assert first["logged"] == 1 and second["logged"] == 0 and second["duplicate"] == 1
+    assert len([r for r in env.feedback_records() if r.get("event") == "judgement"]) == 1
+
+
+def test_audit_memory_flags_expired_stale_unused_dups_and_broken_links(env, monkeypatch):
+    monkeypatch.setenv("LIVING_MEMORY_GLOBAL_DIR", str(env.global_dir))
+    env.add_memory("expired-note", "Old port for the local server", "Server ran on port 8000.", extra_fm="expires: 2000-01-01\n")
+    env.add_memory("stale-note", "Checked versions of tools", "Torch 2.9 was installed.", extra_fm="verified: 2000-01-01\n")
+    env.add_memory("broken-link-note", "Note pointing to a missing note", "Details in [[does-not-exist]].")
+    env.add_memory("dup-alpha", "Telemetry export writes parquet files nightly to /var/telemetry with retention policy",
+                   "Nightly telemetry export writes parquet snapshots to /var/telemetry. Retention policy keeps 30 days.")
+    env.add_memory("dup-beta", "Telemetry export writes parquet files nightly to /var/telemetry, retention policy",
+                   "Nightly telemetry export writes parquet snapshots to /var/telemetry. Retention policy keeps 30 days.")
+    env.add_memory("ignored-note", "Unused advice about widgets", "Widgets should be blue.")
+    env.add_memory("fresh-note", "Fresh note", "Nothing wrong.", extra_fm="verified: 2026-12-19\n")
+    env.state_dir.mkdir(parents=True, exist_ok=True)
+    recs = []
+    for _ in range(3):
+        recs.append({"event": "recall", "source": "prompt", "hits": [{"slug": "ignored-note", "kind": "memory"}]})
+    recs.append({"event": "judgement", "source": "prompt", "kind": "memory", "slug": "ignored-note", "outcome": "ignored"})
+    (env.state_dir / "recall-feedback.jsonl").write_text(
+        "\n".join(json.dumps(r) for r in recs) + "\n", encoding="utf-8")
+    report = mc.audit_memory(env.memory_dir, state_dir=env.state_dir)
+    assert {x["slug"] for x in report["expired"]} == {"expired-note"}
+    assert {x["slug"] for x in report["stale"]} >= {"stale-note"}
+    assert "fresh-note" not in {x["slug"] for x in report["stale"]}
+    assert [x["slug"] for x in report["unused"]] == ["ignored-note"]
+    pairs = {(d["a"], d["b"]) for d in report["near_duplicates"]}
+    assert ("dup-alpha", "dup-beta") in pairs
+    assert {"slug": "broken-link-note", "link": "does-not-exist"} in report["broken_links"]
+    text = mc.format_audit(report)
+    assert "Expired" in text and "expired-note" in text and "[[does-not-exist]]" in text

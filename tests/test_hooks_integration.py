@@ -76,6 +76,7 @@ def test_user_prompt_submit_recalls_and_logs(env):
     assert out["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit"
     assert "lora-rank-collapse" in out["hookSpecificOutput"]["additionalContext"]
     assert "memory: lora-rank-collapse" in out.get("systemMessage", "")
+    assert f"Full note: {env.memory_dir / 'lora-rank-collapse.md'}" in out["hookSpecificOutput"]["additionalContext"]
     recs = env.feedback_records()
     assert len(recs) == 1
     assert recs[0]["event"] == "recall" and recs[0]["source"] == "prompt"
@@ -403,3 +404,71 @@ def test_search_sessions_finds_past_session(env):
     assert p.returncode == 0, p.stderr
     assert "sess-a" in p.stdout
     assert "rank collapse" in p.stdout
+
+
+# ---------------------------------------------------------------------------
+# global memory + PreCompact
+
+def test_global_memory_flows_through_hooks(env):
+    env.add_global_memory("global-style-note", "Use informal Russian colleague tone everywhere",
+                          "Be direct and informal in every project.", mtype="feedback")
+    env.add_global_memory("global-gateway-note", "OpenCode gateway serves deepseek-v4.1-flash, not Anthropic defaults",
+                          "Use deepseek-v4.1-flash via the gateway.")
+    seed_memories(env)
+
+    out = env.hook_json("session_start.py", env.event(source="startup"))
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert "informal Russian colleague tone everywhere" in ctx
+    assert "Talk like a colleague" in ctx or "informal Russian colleague tone" in ctx
+    assert "Global memory dir" in ctx
+
+    out = env.hook_json("user_prompt_submit.py", env.event(
+        prompt="gateway anthropic defaults flash не подходит"))
+    assert "global-gateway-note" in out["hookSpecificOutput"]["additionalContext"]
+
+    # writing a global memory file is committed by PostToolUse into the global dir git repo
+    gfile = env.global_dir / "global-new-note.md"
+    gfile.write_text("---\nname: global-new-note\ndescription: d\n---\nbody\n", encoding="utf-8")
+    env.hook_json("post_tool_use.py", env.event(tool_name="Write", tool_input={"file_path": str(gfile)}))
+    assert (env.global_dir / ".git").exists()
+    log = subprocess.run(["git", "-C", str(env.global_dir), "log", "--oneline"], capture_output=True, text=True).stdout
+    assert "global-new-note.md" in log
+
+
+def test_pre_compact_spawns_extractor_once_per_transcript_state(env, fake_claude):
+    env.add_memory("lora-rank-collapse", LORA_DESC, LORA_BODY)
+    _extraction_transcript(env)
+    fake_claude.set_result({
+        "memories": [{"slug": "precompact-fact", "title": "Precompact fact", "type": "project",
+                      "description": "Extracted before compaction", "body": "Fact saved before compaction."}],
+        "skills": [], "recall_feedback": [],
+    })
+    p = env.run_hook("pre_compact.py", env.event(hook_event_name="PreCompact", trigger="auto"),
+                     extra_env=fake_claude.env_extra())
+    assert p.returncode == 0 and p.stdout.strip() == ""
+    ok = wait_for(lambda: (env.memory_dir / "precompact-fact.md").exists(), timeout=20)
+    assert ok, (env.state_dir / "living-memory.log").read_text(encoding="utf-8")
+    assert fake_claude.log_file.read_text(encoding="utf-8").count("<<<CALL>>>") == 1
+    state = env.recall_state()  # not the hook state file; read the generic state file instead
+    hook_state = json.loads((env.state_dir / f"{env.session_id}.json").read_text(encoding="utf-8"))
+    assert hook_state["precompact_extract_size"] == env.transcript.stat().st_size
+    # same transcript again -> no second spawn
+    env.run_hook("pre_compact.py", env.event(hook_event_name="PreCompact", trigger="manual"),
+                 extra_env=fake_claude.env_extra())
+    assert fake_claude.log_file.read_text(encoding="utf-8").count("<<<CALL>>>") == 1
+    # transcript grew -> spawns again
+    env.append_transcript(assistant_msg("Ещё немного работы. " * 10))
+    env.run_hook("pre_compact.py", env.event(hook_event_name="PreCompact", trigger="auto"),
+                 extra_env=fake_claude.env_extra())
+    assert wait_for(lambda: fake_claude.log_file.read_text(encoding="utf-8").count("<<<CALL>>>") == 2, timeout=20)
+    # ledger got the processed transcript recorded
+    assert wait_for(lambda: (env.state_dir / "reflected_sessions.json").exists(), timeout=20)
+
+
+def test_pre_compact_skips_when_extract_disabled(env, fake_claude):
+    _extraction_transcript(env)
+    env.project_config({"extract_enabled": False})
+    fake_claude.set_result({"memories": [], "skills": []})
+    env.run_hook("pre_compact.py", env.event(hook_event_name="PreCompact", trigger="auto"),
+                 extra_env=fake_claude.env_extra())
+    assert not fake_claude.log_file.exists()

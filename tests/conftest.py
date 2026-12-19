@@ -54,6 +54,7 @@ class Env:
         self.proj_dir.mkdir(parents=True)
         self.memory_dir = self.proj_dir / "memory"
         self.state_dir = self.proj_dir / ".living-memory-state"
+        self.global_dir = root / "global-memory"
         self.session_id = "test-session-1"
         self.transcript = self.proj_dir / f"{self.session_id}.jsonl"
         self.transcript.write_text("", encoding="utf-8")
@@ -73,6 +74,7 @@ class Env:
         e["HOME"] = str(self.home)
         e["USERPROFILE"] = str(self.home)
         e["PYTHONUTF8"] = "1"
+        e["LIVING_MEMORY_GLOBAL_DIR"] = str(self.global_dir)
         for k in ("LIVING_MEMORY_STATE_DIR", "LIVING_MEMORY_MODEL", "LIVING_MEMORY_EXTRACT_ENABLED",
                   "CLAUDE_PROJECT_DIR"):
             e.pop(k, None)
@@ -119,6 +121,24 @@ class Env:
             f.write(f"- [{slug}]({slug}.md) — {description}\n")
         return path
 
+    def add_global_memory(self, slug: str, description: str, body: str, mtype: str = "project",
+                          extra_fm: str = "") -> Path:
+        self.global_dir.mkdir(parents=True, exist_ok=True)
+        extra = extra_fm if (not extra_fm or extra_fm.endswith("\n")) else extra_fm + "\n"
+        text = (
+            "---\n"
+            f"name: {slug}\n"
+            f"description: {json.dumps(description, ensure_ascii=False)}\n"
+            "metadata:\n"
+            f"  type: {mtype}\n"
+            f"{extra}"
+            "---\n\n"
+            f"{body.strip()}\n"
+        )
+        path = self.global_dir / f"{slug}.md"
+        path.write_text(text, encoding="utf-8")
+        return path
+
     def add_skill(self, slug: str, description: str, body: str = "Steps.", fm_extra: str = "") -> Path:
         d = self.project / ".claude" / "skills" / slug
         d.mkdir(parents=True, exist_ok=True)
@@ -162,6 +182,12 @@ class Env:
         if not p.exists():
             return {}
         return json.loads(p.read_text(encoding="utf-8"))
+
+
+@pytest.fixture(autouse=True)
+def _isolate_global_dir(tmp_path, monkeypatch):
+    # Never let in-process tests see the real ~/.claude/living-memory/global.
+    monkeypatch.setenv("LIVING_MEMORY_GLOBAL_DIR", str(tmp_path / "global-memory-default"))
 
 
 @pytest.fixture

@@ -28,6 +28,7 @@ from memory_core import (
     _load_memory_index,
     _memory_corpus_fingerprint,
     clip,
+    extract_links,
     format_recall,
     format_recall_notice,
     load_recall_state,
@@ -721,6 +722,8 @@ def _entry_from_trigger(item: dict, rel_path: str) -> dict:
         "_matched": 0,
         "_identifiers": False,
         "body": "",
+        "related": [],
+        "scope": item.get("scope", "project"),
         "trigger_pattern": rel_path,
     }
     if entry["path"]:
@@ -728,6 +731,7 @@ def _entry_from_trigger(item: dict, rel_path: str) -> dict:
             text = entry["path"].read_text(encoding="utf-8", errors="replace")
             _fm, body = parse_frontmatter(text)
             entry["body"] = body.strip()
+            entry["related"] = extract_links(body)
         except Exception:
             pass
     return entry

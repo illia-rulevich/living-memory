@@ -71,7 +71,7 @@ def main() -> int:
         included: list[tuple[str, dict]] = []
         recall = format_recall(
             memories, skills, max_chars=max_chars, query=prompt, included=included,
-            excerpt_chars=excerpt_chars,
+            excerpt_chars=excerpt_chars, include_paths=True,
         )
         if state is not None:
             for kind, entry in included:

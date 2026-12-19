@@ -7,15 +7,18 @@ and background extraction of durable facts and skill candidates at session end.
 ## What it does
 
 - **Memory** lives in the project's native auto-memory directory (`~/.claude/projects/<slug>/memory/`,
-  one fact per `.md` file + `MEMORY.md` index, auto-committed to git).
+  one fact per `.md` file + `MEMORY.md` index, auto-committed to git), plus an optional global layer
+  (`~/.claude/living-memory/global/`) for facts true across every project (user style, machine, gateways).
 - **Prompt recall** (`UserPromptSubmit`) retrieves relevant memories and project skills for each prompt
   and injects compact excerpts under a character budget.
 - **Action recall** (`PostToolBatch`) fires deterministically on memory `paths:` globs (file read/edit)
   or classified shell failures, at most one note per batch.
 - **Reflection** (`PostToolUse`, `Stop`) nudges saving learnings and asks for reflection at the end of
   substantive iterations that saved nothing.
-- **SessionEnd** runs a cheap headless model over the transcript to extract new memories, skill
-  candidates (reviewed manually), and usefulness judgements for every recall that was injected.
+- **PreCompact / SessionEnd** run a cheap headless model over the transcript to extract new memories,
+  skill candidates (reviewed manually), and usefulness judgements for every recall that was injected.
+- **Audit** (`memory_core.py audit`, used by `/dream`): expired/stale notes (`expires:`/`verified:`),
+  recalled-but-never-used notes, near-duplicates, broken `[[links]]`.
 
 ## Install
 

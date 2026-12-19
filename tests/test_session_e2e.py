@@ -184,3 +184,22 @@ def test_full_session_flow(env, fake_claude):
     assert {j["slug"]: j["outcome"] for j in judgements} == {
         "lora-rank-collapse": "used", "orders-retry-note": "ignored", "build-cs0234": "used",
     }
+
+
+def test_precompact_hook_in_session(env, fake_claude):
+    env.add_memory("lora-rank-collapse", "LoRA rank collapse — rank-1 truncation reproduces the failure",
+                   "Diagnostics about rank collapse.")
+    fake_claude.set_result({
+        "memories": [{"slug": "precompact-saved", "title": "Saved before compact", "type": "project",
+                      "description": "Saved before compaction", "body": "Fact from before compaction."}],
+        "skills": [], "recall_feedback": [],
+    })
+    s = Session(env, fake_claude)
+    s.append(
+        user_msg("длинная сессия про lora rank collapse"),
+        assistant_msg("Разбираюсь в диагностике rank collapse. " * 8, [{"name": "Bash", "input": {"command": "ls"}}]),
+        assistant_msg("Готовлю выводы по адаптеру. " * 8, [{"name": "Read", "input": {"file_path": "a.py"}}]),
+    )
+    out = s.call_hook("PreCompact", trigger="auto")
+    assert out == {}
+    assert wait_for(lambda: (env.memory_dir / "precompact-saved.md").exists(), timeout=20)

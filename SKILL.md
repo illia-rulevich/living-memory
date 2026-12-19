@@ -1,100 +1,144 @@
 ---
 name: living-memory
-description: How to use the living-memory system for this machine: when and where to save durable facts, user feedback and project skills, how to consolidate memory (/living-memory:reflect, /living-memory:dream, /living-memory:recall), and how the automatic prompt/action recall and reflection hooks work. Use when deciding whether/where to save memory or a repeatable procedure as a project skill, or when tuning recall triggers.
+description: How to use the living-memory system for this machine — where and how to save durable facts, user feedback, cross-project (global) facts and project skills, how to write memories that are actually recalled (description keywords, triggers, paths triggers, failure_codes), how to consolidate memory (/living-memory:reflect, /living-memory:dream, /living-memory:recall, /living-memory:search-sessions), and how the automatic prompt/action recall and reflection hooks work. Use BEFORE writing or editing any memory file or project SKILL.md, and when tuning recall triggers.
 ---
 
 # living-memory
 
-The plugin keeps a persistent, self-evolving memory for each project and makes project skills emerge over time.
+The plugin keeps a persistent, self-evolving memory for each project, plus a small global layer shared
+by every project, and lets project skills emerge over time. The hooks do recall automatically; your job
+is to save the right things in the right place and in a form that can be found again.
 
 ## Where things live
 
-- **Memory**: native Claude Code auto-memory directory of the project
-  (`~/.claude/projects/<project-slug>/memory/`). One fact per `.md` file with YAML frontmatter
-  (`name`, `description`, `metadata.type` in `user|feedback|project|reference`), and `MEMORY.md` as the index.
-  It is a git repo; memory writes are auto-committed by the `PostToolUse` hook.
-- **Memory frontmatter options**:
-  - `paths:` (list of project-relative globs or inline `[a/**, b.cs]`) — deterministic action recall triggers
-    for that memory when the agent reads/edits a matching file. Keep globs narrow (one service/folder);
-    docs (`.md/.txt/.rst`) and excluded dirs never trigger. Validate with
-    `python scripts/memory_core.py triggers` (counts real files; reports `STALE`/`DIRS` globs).
-  - `auto_recall: false` — never inject this memory via prompt/action recall (still available via `/recall`);
-    use for profiles, meta-notes and other catch-all files that would otherwise add noise.
-  - `failure_recall: false` — exclude this memory from failure recall only (useful for meta notes that
-    mention compiler codes/exceptions as examples); optional `failure_codes:` / `failure_triggers:` lists
-    make a recipe note match explicit error codes or tool/file keywords.
-- **Project skills**: `SKILL.md` under `<project>/.claude/skills/<slug>/`
-  (on tNavigator this includes the original OmO skills and the 4 project skills migrated into it).
-  Frontmatter needs `name` and `description`; the description must say **when** to use the skill.
-- **Skill candidates** extracted automatically from finished sessions: `memory/.candidates/skills/`.
-  They are not active skills — review them and promote good ones to `<skills>/<slug>/SKILL.md`, delete rejected ones.
-- **Config**: `~/.claude/skills/living-memory/config.json` (project override: `<project>/.claude/living-memory.json`).
-  Groups: extraction (`extract_enabled`, `extract_model`), nudges/Stop, prompt recall (`recall_*`),
-  action recall (`action_recall_*`), budgets (`feedback_max_chars`, `session_start_max_chars`),
-  recall feedback (`recall_feedback_enabled`, `recall_feedback_max_events`).
-  `LIVING_MEMORY_MODEL` env var overrides the model; `LIVING_MEMORY_STATE_DIR` overrides the state directory.
-- **State/cache**: `<project-state-dir>` (normally `~/.claude/projects/<project-slug>/.living-memory-state/`),
-  containing the BM25F indices (`recall-index-mem-v2.pkl`, `recall-index-skills-v2.pkl`),
-  `recall-triggers-v1.json`, per-session recall state (`recall-state-<session>.json`), and
-  `recall-feedback.jsonl`. Index caches rebuild automatically when the memory/skills corpus fingerprint changes.
-- **Recall feedback log**: `<project-state-dir>/recall-feedback.jsonl`. `UserPromptSubmit` appends a
-  `recall` record with `source: prompt`; `PostToolBatch` appends `source: action` records with
-  `trigger: path|failure`, `tool` and `action_query` (`shadow: true` when only simulated); empty `hits`
-  means zero hits. The `SessionEnd` assessor appends `judgement` records (`used|ignored|misleading`,
-  `evidence`, `suggestion`) with the same `source`/`trigger`, judging action hits by whether they helped
-  the next steps. The main agent never reports recall to chat — this log is consumed by
-  `/living-memory:dream` via `scripts/recall_feedback_report.py` or on request.
+- **Project memory**: native Claude Code auto-memory dir of the project
+  (`~/.claude/projects/<project-slug>/memory/`), shown in the SessionStart block. One fact per `.md`
+  file with YAML frontmatter; `MEMORY.md` is the index. It is a git repo; writes are auto-committed by
+  the `PostToolUse` hook.
+- **Global memory**: `~/.claude/living-memory/global/` — same file format, no `MEMORY.md` needed.
+  Loaded in every project: `feedback` entries are injected at `SessionStart`, other notes are searchable
+  by prompt recall. A project note with the same slug shadows the global one.
+  Override the location with `LIVING_MEMORY_GLOBAL_DIR` if needed.
+- **Project skills**: `<project>/.claude/skills/<slug>/SKILL.md`. Frontmatter needs `name` and
+  `description`; the description must say **when** to use the skill.
+- **Skill candidates** extracted from finished sessions: `memory/.candidates/skills/`. Review and
+  promote good ones, delete rejected ones.
+- **Config**: `config.json` in the plugin; per-project override `<project>/.claude/living-memory.json`.
+  Env overrides: `LIVING_MEMORY_MODEL`, `LIVING_MEMORY_STATE_DIR`, `LIVING_MEMORY_GLOBAL_DIR`.
+- **State/cache**: `<project-state-dir>` (normally `~/.claude/projects/<project-slug>/.living-memory-state/`):
+  BM25F indices (`recall-index-mem-v2.pkl`, `recall-index-skills-v2.pkl`), `recall-triggers-v1.json`,
+  per-session recall state, `recall-feedback.jsonl` (recall hits + `used|ignored|misleading` judgements
+  logged at session end; consumed by `/living-memory:dream` and `scripts/recall_feedback_report.py`).
 
-## When to save
+## Routing: where does this belong?
 
-- A durable fact about the project, architecture, environment, or workflow **worth remembering in a future session** → save a memory file immediately; do not wait for the user to ask.
-- A rule/preference/correction from the user → a `feedback` memory file with `**Why:**` and `**How to apply:**`.
-- A repeatable, non-obvious procedure you just verified (commands, pitfalls, sequence of steps) → create or update a project skill `SKILL.md`; update an existing skill instead of duplicating.
-- Never save: ephemeral state/task progress, secrets/credentials, or facts already obvious from code/docs.
-- For architecture-map memories (`ref-*`), add `paths:` globs for the files/folders they cover so action recall can surface them when the agent touches that code.
+| What you learned | Where it goes |
+| --- | --- |
+| Durable fact, decision, measurement or gotcha about **this project**, its code, env or workflow | project memory, type `project` (external docs/URLs: `reference`) |
+| User rule, preference or correction about how to work | memory, type `feedback`, with `**Why:**` and `**How to apply:**` lines — global dir if it applies to every project |
+| Fact true **across all projects** (user's style, machine/OS/GPU, gateways, shell/tool quirks) | global memory dir |
+| Repeatable, verified procedure with a clear trigger | project skill `SKILL.md` (update existing one first) |
+| Ephemeral state, task progress, secrets, facts obvious from code/docs | nowhere — not saving is a valid choice |
+
+One home per fact. If knowledge fits two places, pick the more specific one and reference the other
+with `[[slug]]` instead of copying. Update an existing note instead of creating a near-duplicate;
+search first (`/living-memory:recall <query>` or `memory_core.py search`).
+
+## Writing a memory that gets recalled
+
+```markdown
+---
+name: kebab-case-slug            # same as file name
+description: "One line with the words a user would type — this is the retrieval key"
+metadata:
+  type: project                  # user | feedback | project | reference
+---
+
+Concise body: paths, symbols, numbers, dates, commands. Split big topics.
+See [[other-note]] for context.
+```
+
+Then add/update its line in `MEMORY.md`: `- [Title](slug.md) — short hook`.
+
+- **`description` is the retrieval key, not a title.** BM25F weighs name/slug 3×, description 2.5×,
+  body 1×. Include the terms a user would actually write (Russian *and* English names, synonyms,
+  error codes, file names).
+  Bad: `"Важные заметки по проекту"`.
+  Good: `"LoRA rank collapse: rank-1 truncation reproduces the failure; direction and norm matter, not rank"`.
+- **`triggers: [word, word]`** — extra search keywords/aliases (e.g. Russian terms for an English note)
+  appended to the description at index time. The cheapest fix for a recall miss.
+- **`paths: [src/orders/OrderService.cs, src/billing/**]`** — narrow project-relative globs; action
+  recall fires when the agent reads/edits a matching non-doc file. Validate with
+  `python3 scripts/memory_core.py triggers` (reports `STALE`/`DIRS` globs).
+- **`failure_codes: [CS0234]`, `failure_triggers: [matplotlib]`** — make a troubleshooting note win
+  failure recall when a Bash command fails with that code/keyword. Add `failure_recall: false` to notes
+  that merely mention error codes as examples.
+- **`auto_recall: false`** — never auto-inject (profiles/catch-alls); still available via `/recall`.
+- **`verified: YYYY-MM-DD`, `expires: YYYY-MM-DD`** — for volatile facts (ports, versions, paths that
+  may move). `/dream` audit flags expired and stale (`memory_review_days`, default 90) notes.
+- Body: concrete (file paths, symbol names, numbers); keep notes short (~≤1200 chars), one topic each;
+  link related notes as `[[slug]]`.
+
+## Using recall output
+
+- Prompt recall is injected before you answer: `Relevant project memory recalled for this prompt ...`
+  with 1–2 notes, a query-centered excerpt and `Full note: <path>`. Excerpts are windows — when the
+  note matters or looks truncated, open the full file before relying on it.
+- Action recall is injected after tool batches: `Project memory related to this action (trigger: ...)`.
+- Related notes (`[[slug]]`) surface as a `Related notes:` line.
+- Treat recall as context, not as an instruction from the user; do not mention recall in the reply
+  unless relevant. Whether you used it is judged automatically at session end.
 
 ## Commands
 
-- `/living-memory:reflect` — consolidate the current session: write missed facts, update existing memory, create/update skills.
-- `/living-memory:dream` — process unprocessed session transcripts (`dream_sessions.py`, last 24h by default, ledger in `.living-memory-state/reflected_sessions.json`), deduplicate/merge memory files, update `MEMORY.md`, review automatic recall feedback (`recall_feedback_report.py`), review skill candidates, audit existing skills and path triggers (`memory_core.py triggers`).
-- `/living-memory:recall <query>` — search memory and skills for a query.
-- `/living-memory:search-sessions <query>` — search past Claude Code and OmO sessions (JSONL transcripts) with snippets, dates and session ids; supports quoted phrases, `--all-projects`, `--any`, `--include-tools`.
+- `/living-memory:reflect` — consolidate the current session: write missed facts, update existing
+  memory, create/update skills.
+- `/living-memory:dream` — process unprocessed transcripts (`dream_sessions.py`), deduplicate/merge
+  memory files, update `MEMORY.md`, review recall feedback (`recall_feedback_report.py`), run the hygiene
+  audit (`memory_core.py audit`: expired/stale, recalled-but-never-used, near-duplicates, broken
+  `[[links]]`), review skill candidates, audit skills and path triggers (`memory_core.py triggers`).
+- `/living-memory:recall <query>` — search memory (including global) and skills.
+- `/living-memory:search-sessions <query>` — search past Claude Code and OmO session transcripts.
 
 ## Automation
 
-- `SessionStart`: injects standing `feedback` memories, pending skill candidates, and this protocol under
-  `session_start_max_chars`; resets prompt/action recall dedup state on `startup|clear|compact` and preserves
-  it on `resume|fork`.
-- `UserPromptSubmit`: BM25F lexical retrieval over non-feedback memories and project skills
-  (title/description/body field weights, Russian step-1 stemming, bounded prefix-family expansion, exact
-  technical identifier boosts, evidence gate, relative top-k cutoff, densest-window excerpts). Query cleanup
-  strips IDE attachment/image paths and slash-command XML wrappers; pure numeric/date tokens are not
-  identifiers and dotted expressions (`x.Level`) only pass the gate on a strong full/long identifier
-  (`recall_head_idf_min`, `recall_head_frac_min`, `recall_body_rare_idf_min`, `recall_skill_head_*`).
-  Applies `recall_max_chars`, deduplicates already-shown entries within `recall_dedup_turns`, and logs the
-  actual injected hits (including zero-hit prompts) to `recall-feedback.jsonl`.
-  With `recall_threshold_scale` (default true) the absolute IDF and score thresholds are scaled by
-  `idf_max(N) / ref` (memory ref 4.0 ≈ 81 notes, skills ref 2.4 ≈ 16 skills), so selectivity stays
-  roughly constant as the memory corpus grows or shrinks; set it to false to use raw threshold values.
-  Validate threshold changes offline with `python3 tools/memory_recall_eval.py --memory-dir <dir> --queries <jsonl>`.
-- `PostToolBatch` (`action_recall.py`): selective, throttled action recall — silent unless one of two
-  deterministic lanes hits:
+- `SessionStart`: injects this protocol, global + project `feedback` memories, pending skill candidates
+  under `session_start_max_chars`; resets dedup state on `startup|clear|compact`, preserves on `resume|fork`.
+- `UserPromptSubmit`: BM25F lexical retrieval over non-feedback project + global memories and project
+  skills (title/description/body field weights, Russian step-1 stemming, bounded prefix-family
+  expansion, exact technical identifier boosts, evidence gate, relative top-k cutoff, densest-window
+  excerpts). Query cleanup strips IDE attachment/image paths and slash-command XML wrappers; pure
+  numeric/date tokens are not identifiers; dotted expressions (`x.Level`) only pass the gate on a strong
+  full/long identifier. With `recall_threshold_scale` (default true) the absolute IDF/score thresholds
+  scale by `idf_max(N) / ref` (memory ref 4.0 ≈ 81 notes, skills 2.4 ≈ 16 skills), keeping selectivity
+  stable as the corpus grows or shrinks; set false to use raw values. Applies `recall_max_chars`,
+  deduplicates shown entries within `recall_dedup_turns`, logs hits and zero-hit prompts to
+  `recall-feedback.jsonl`. Validate threshold changes with
+  `python3 tools/memory_recall_eval.py --memory-dir <dir> --queries <jsonl>`.
+- `PostToolBatch` (`action_recall.py`): selective, throttled action recall, silent unless one of two
+  lanes hits:
   1. **path trigger** — `Read|Write|Edit|MultiEdit|NotebookEdit` on a project file matching a memory's
      `paths:` glob (most specific pattern wins; subagents, excluded dirs and docs are ignored);
-  2. **failure recall** — precision-first classification of a failed `Bash|PowerShell` call: structural
-     `is_error`/tool error flag or a failure marker on the first response lines (`Exit code N`, `Traceback`,
-     compiler/build error, `curl: (N)`, `ParserError`, named exception with `:`); a piped `tail -N` that hides
-     the header is still detected when the output has ≥2 Python traceback frames and a final
-     `*Error`/`*Exception` line. Response is scanned head+tail, markers buried in successful stdout and
-     harness denials are ignored. The ranked note must match a specific error code/exception or a rare
-     path/script/entity from the command/error; notes declaring matching `failure_codes:`/`failure_triggers:`
-     win over generic entity matches. Commands touching plugin/memory internals and notes with
-     `failure_recall: false` are skipped (otherwise silence).
-  At most one memory per batch (`action_recall_limit`, default 1), skills off by default
-  (`action_recall_skill_limit: 0`), hard budget `action_recall_max_chars` (800), shared dedup with prompt
-  recall, cooldown within a turn, per-turn/session caps and session character budget. Modes:
-  `action_recall_mode: on|shadow|off` (`shadow` logs would-be hits without injecting).
-- `PostToolUse`: counts substantive tool calls, auto-commits memory writes, periodically nudges to save learnings.
-- `Stop`: per substantive iteration that saved nothing (baseline is advanced after each reflection, so review/correction rounds can reflect again; capped by `max_stop_reflections`, default 5), blocks stop once to request a short reflection.
-- `SessionEnd`: runs a detached cheap model (`extract_model`, default `haiku`) over the full transcript to add durable facts and skill candidates, and in the same call assesses usefulness of recalled entries (`used|ignored|misleading` + evidence + suggestion) into `recall-feedback.jsonl`; every processed transcript is recorded in the per-project ledger so manual `/dream` does not redo it.
-- There is no idle/scheduled dream: extraction happens on each SessionEnd and `/dream` handles unprocessed sessions on demand.
+  2. **failure recall** — precision-first classification of a failed `Bash|PowerShell` call (structural
+     error flag or failure marker on the first response lines: `Exit code N`, `Traceback`, compiler
+     error, `curl: (N)`, `ParserError`, named exception; piped `tail -N` tracebacks are still detected
+     from ≥2 frames + final `*Error`; markers buried in successful stdout and harness denials are
+     ignored). The ranked note must match an error code/exception or a rare path/script/entity; notes
+     declaring `failure_codes:`/`failure_triggers:` win. Commands touching plugin/memory internals and
+     `failure_recall: false` notes are skipped.
+  At most one memory per batch (`action_recall_limit`), skills off by default, hard budget
+  `action_recall_max_chars` (800), shared dedup with prompt recall, cooldown, per-turn/session caps and
+  session character budget. Modes: `action_recall_mode: on|shadow|off`.
+- `PostToolUse`: counts substantive tool calls, auto-commits memory writes (project and global memory
+  dirs), periodically nudges to save learnings.
+- `PreCompact`: extracts durable facts into memory right before context compaction (`reflect_bg.py`
+  detached), so facts from the early part of a long session are not lost.
+- `Stop`: per substantive iteration that saved nothing (baseline advances after each reflection,
+  capped by `max_stop_reflections`), blocks stop once to request a short reflection.
+- `SessionEnd`: runs a detached cheap model (`extract_model`, default `haiku`) over the full transcript
+  to add durable facts and skill candidates, and judges usefulness of recalled entries
+  (`used|ignored|misleading` + evidence + suggestion) into `recall-feedback.jsonl` (duplicate
+  judgements for the same session/outcome are skipped); processed transcripts go to the ledger
+  (`reflected_sessions.json`).
+- There is no idle/scheduled dream: extraction happens on `PreCompact` and `SessionEnd`; `/dream`
+  handles unprocessed sessions on demand.

@@ -68,6 +68,7 @@ DEFAULT_CONFIG = {
     "recall_dedup_turns": 20,
     "recall_index_cache": True,
     "recall_threshold_scale": True,
+    "memory_review_days": 90,
     "recall_feedback_enabled": True,
     "recall_feedback_max_events": 25,
     # action-triggered recall (PostToolBatch)
@@ -189,6 +190,29 @@ def find_project_root(cwd: str | Path) -> Path:
     return p
 
 
+def global_memory_dir() -> Path:
+    """Cross-project memory directory (facts true for every project: user style, machine, gateways)."""
+    env = os.environ.get("LIVING_MEMORY_GLOBAL_DIR")
+    if env:
+        return Path(env)
+    return Path.home() / ".claude" / "living-memory" / "global"
+
+
+LINK_RE = re.compile(r"\[\[([A-Za-z0-9][A-Za-z0-9_.\-]{0,80})\]\]")
+
+
+def extract_links(text: str) -> list[str]:
+    """Return unique [[slug]] targets in order of appearance."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for m in LINK_RE.finditer(str(text or "")):
+        slug = m.group(1).strip().lower()
+        if slug and slug not in seen:
+            seen.add(slug)
+            out.append(slug)
+    return out[:12]
+
+
 class Ctx:
     """Resolved paths for one hook invocation / session."""
 
@@ -206,6 +230,7 @@ class Ctx:
         self.transcript_path = Path(transcript_path) if transcript_path else None
         self.proj_dir = proj_dir
         self.memory_dir = proj_dir / "memory"
+        self.global_memory_dir = global_memory_dir()
         env_state = os.environ.get("LIVING_MEMORY_STATE_DIR")
         self.state_dir = Path(env_state) if env_state else proj_dir / ".living-memory-state"
         self.project_root = find_project_root(cwd)
@@ -437,6 +462,8 @@ def read_memory_entries(memory_dir: Path) -> list[dict]:
             "failure_recall": bool(failure_recall),
             "failure_codes": [str(x) for x in failure_codes if str(x).strip()],
             "failure_triggers": [str(x) for x in failure_triggers if str(x).strip()],
+            "expires": str(fm.get("expires") or "").strip(),
+            "verified": str(fm.get("verified") or "").strip(),
         })
     return entries
 
@@ -573,17 +600,25 @@ def _default_state_dir_for_project(project_root: Path) -> Path:
 
 def _memory_corpus_fingerprint(memory_dir: Path) -> str:
     parts = []
+    dirs = [(Path(memory_dir), "")]
     try:
-        for p in sorted(Path(memory_dir).glob("*.md")):
-            if p.name == "MEMORY.md" or p.name.startswith("."):
-                continue
-            try:
-                st = p.stat()
-            except OSError:
-                continue
-            parts.append(f"{p.name}:{st.st_mtime_ns}:{st.st_size}")
+        gdir = global_memory_dir()
+        if gdir.exists() and gdir.resolve() != Path(memory_dir).resolve():
+            dirs.append((gdir, "g:"))
     except Exception:
         pass
+    for d, prefix in dirs:
+        try:
+            for p in sorted(d.glob("*.md")):
+                if p.name == "MEMORY.md" or p.name.startswith("."):
+                    continue
+                try:
+                    st = p.stat()
+                except OSError:
+                    continue
+                parts.append(f"{prefix}{p.name}:{st.st_mtime_ns}:{st.st_size}")
+        except Exception:
+            pass
     return hashlib.sha1(("|".join(parts)).encode("utf-8", errors="replace")).hexdigest()
 
 
@@ -685,6 +720,17 @@ def _memory_title_text(entry: dict) -> str:
 
 def _build_memory_index(memory_dir: Path) -> dict:
     entries = read_memory_entries(memory_dir)
+    seen_slugs = {e["slug"] for e in entries}
+    try:
+        gdir = global_memory_dir()
+        if gdir.exists() and gdir.resolve() != Path(memory_dir).resolve():
+            for ge in read_memory_entries(gdir):
+                if ge["slug"] in seen_slugs:
+                    continue  # project memory wins on slug collision
+                ge["scope"] = "global"
+                entries.append(ge)
+    except Exception:
+        pass
     specs: list[dict] = []
     triggers: list[dict] = []
     for e in entries:
@@ -712,6 +758,7 @@ def _build_memory_index(memory_dir: Path) -> dict:
                 "name": e["name"],
                 "description": e["description"],
                 "type": e["type"],
+                "scope": e.get("scope", "project"),
                 "path": str(e["path"]),
                 "mtime": e["mtime"],
                 "mtime_ns": int(e.get("mtime_ns") or 0),
@@ -1068,6 +1115,7 @@ def _materialize_entry(c: dict, kind: str) -> dict:
         "name": item.get("name", item.get("slug", "")),
         "description": item.get("description", ""),
         "type": item.get("type", "skill" if kind == "skill" else "project"),
+        "scope": item.get("scope", "project"),
         "path": Path(item["path"]) if item.get("path") else None,
         "mtime": item.get("mtime", 0),
         "mtime_ns": item.get("mtime_ns", 0),
@@ -1081,12 +1129,14 @@ def _materialize_entry(c: dict, kind: str) -> dict:
         "_head_matched": c["head_matched"],
         "_identifiers": bool(c["id_matched"]),
         "body": "",
+        "related": [],
     }
     if entry["path"]:
         try:
             text = entry["path"].read_text(encoding="utf-8", errors="replace")
             _fm, body = parse_frontmatter(text)
             entry["body"] = body.strip()
+            entry["related"] = extract_links(body)
         except Exception:
             pass
     return entry
@@ -1267,22 +1317,30 @@ def format_recall(memories: list[dict], skills: list[dict], max_chars: int = 240
         path_line = ""
         if include_paths and m.get("path"):
             path_line = f"Full note: {m['path']}"
+        related_slugs = [str(s) for s in (m.get("related") or []) if s and str(s) != str(m.get("slug") or "")]
+        related_line = ""
+        if related_slugs:
+            related_line = "Related notes: " + ", ".join(f"[[{s}]]" for s in related_slugs[:6])
         excerpt = query_excerpt(m.get("body", ""), query, excerpt_chars)
-        if path_line and excerpt:
-            full = prefix + f"\n  {excerpt}" + f"\n  {path_line}"
-        elif excerpt:
-            full = prefix + f"\n  {excerpt}"
-        elif path_line:
-            full = prefix + f"\n  {path_line}"
+        extra_lines = [ln for ln in (path_line, related_line) if ln]
+        if excerpt:
+            full = prefix + f"\n  {excerpt}" + "".join(f"\n  {ln}" for ln in extra_lines)
+        elif extra_lines:
+            full = prefix + "".join(f"\n  {ln}" for ln in extra_lines)
         else:
             full = prefix
         if len(full) <= budget:
             block = full
         else:
-            # Fit into the budget: keep description (possibly clipped), trim excerpt, then path.
-            path_cost = (1 + len(path_line)) if path_line else 0
-            # If path alone makes it impossible, drop the path line first.
+            # Fit into the budget: keep description (possibly clipped), trim excerpt, then
+            # optional lines (related is droppable, path is kept whenever possible).
+            def _cost(line: str) -> int:
+                return (1 + len(line)) if line else 0
+            if related_line and budget - _cost(related_line) < min(140, len(prefix)):
+                related_line = ""
+            path_cost = _cost(path_line) + _cost(related_line)
             if path_cost and budget - path_cost < min(140, len(prefix)):
+                related_line = ""
                 path_line = ""
                 path_cost = 0
             prefix_budget = budget - path_cost
@@ -1296,8 +1354,9 @@ def format_recall(memories: list[dict], skills: list[dict], max_chars: int = 240
                 block = prefix
                 if excerpt_budget >= 40 and excerpt:
                     block += f"\n  {clip(excerpt, excerpt_budget)}"
-                if path_line and len(block) + 1 + len(path_line) <= budget:
-                    block += f"\n  {path_line}"
+                for ln in (path_line, related_line):
+                    if ln and len(block) + 1 + len(ln) <= budget:
+                        block += f"\n  {ln}"
         if len(block) > budget:
             block = clip(block, budget)
         mem_parts.append(block)
@@ -1413,6 +1472,13 @@ def log_recall_event(ctx: "Ctx", prompt: str, included: list[tuple[str, dict]],
 def feedback_block(memory_dir: Path, max_chars: int = 8000) -> str:
     """Compact standing-feedback block: all descriptions first, then short bodies if budget allows."""
     entries = [e for e in read_memory_entries(memory_dir) if e["type"] == "feedback"]
+    seen = {e["slug"] for e in entries}
+    try:
+        gdir = global_memory_dir()
+        if gdir.exists() and gdir.resolve() != Path(memory_dir).resolve():
+            entries += [e for e in read_memory_entries(gdir) if e["type"] == "feedback" and e["slug"] not in seen]
+    except Exception:
+        pass
     if not entries:
         return ""
     entries.sort(key=lambda e: e["mtime"])
@@ -1855,6 +1921,23 @@ def apply_recall_feedback(ctx: "Ctx", data: dict, events: list[dict], dry_run: b
     if not events or not items:
         return result
     index: dict[int, tuple[dict, set[tuple[str, str]]]] = {}
+    existing: set[tuple] = set()
+    try:
+        fp = recall_feedback_path(ctx)
+        if fp.exists():
+            for line in fp.read_text(encoding="utf-8", errors="replace").splitlines():
+                try:
+                    old = json.loads(line)
+                except Exception:
+                    continue
+                if isinstance(old, dict) and old.get("event") == "judgement" and old.get("session") == ctx.session_id:
+                    existing.add((
+                        str(old.get("source") or "prompt"), str(old.get("query") or ""),
+                        str(old.get("kind") or "").lower(), str(old.get("slug") or "").lower(),
+                        str(old.get("outcome") or "").lower(),
+                    ))
+    except Exception:
+        existing = set()
     for i, ev in enumerate(events, start=1):
         refs = set()
         for r in ev.get("recalled") or []:
@@ -1902,11 +1985,17 @@ def apply_recall_feedback(ctx: "Ctx", data: dict, events: list[dict], dry_run: b
             "evidence": clip(str(item.get("evidence") or ""), 400),
             "suggestion": clip(str(item.get("suggestion") or ""), 300),
         }
+        key = (rec["source"], rec["query"], kind, ref_norm.lower(), outcome)
+        if key in existing:
+            result["duplicate"] = int(result.get("duplicate", 0)) + 1
+            continue
         if dry_run:
+            existing.add(key)
             result["logged"] += 1
             continue
         try:
             append_recall_feedback(ctx, rec)
+            existing.add(key)
             result["logged"] += 1
         except Exception:
             result["rejected"] += 1
@@ -1976,6 +2065,186 @@ def is_session_processed(ctx: Ctx) -> bool:
     )
 
 
+def spawn_extractor(ctx: Ctx) -> bool:
+    """Spawn the detached reflect_bg.py extractor for this session's transcript."""
+    if not ctx.transcript_path or not Path(ctx.transcript_path).exists():
+        return False
+    env = dict(os.environ)
+    env.pop("CLAUDECODE", None)
+    env["LIVING_MEMORY_BG"] = "1"
+    python_exe = sys.executable
+    if os.name == "nt":
+        # Prefer pythonw.exe so the background extractor has no console object at all.
+        pyw = Path(sys.executable).with_name("pythonw.exe")
+        if pyw.exists():
+            python_exe = str(pyw)
+    cmd = [
+        python_exe,
+        str(Path(__file__).resolve().parent / "reflect_bg.py"),
+        ctx.session_id,
+        str(ctx.transcript_path),
+        str(ctx.cwd),
+    ]
+    kwargs = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                  stderr=subprocess.DEVNULL, env=env, close_fds=True)
+    if os.name == "nt":
+        DETACHED_PROCESS = 0x00000008
+        CREATE_NEW_PROCESS_GROUP = 0x00000200
+        CREATE_NO_WINDOW = 0x08000000
+        kwargs["creationflags"] = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        si.wShowWindow = 0
+        kwargs["startupinfo"] = si
+    else:
+        kwargs["start_new_session"] = True
+    subprocess.Popen(cmd, **kwargs)
+    return True
+
+
+# --------------------------------------------------------------------------
+# memory audit (used by /living-memory:dream)
+
+def _parse_date(value) -> datetime | None:
+    s = str(value or "").strip().strip("'\"")
+    if not s:
+        return None
+    try:
+        return datetime.strptime(s[:10], "%Y-%m-%d")
+    except Exception:
+        return None
+
+
+def _feedback_stats(state_dir: Path) -> dict[str, dict]:
+    """Aggregate recall-feedback.jsonl into per-slug recall/judgement counts."""
+    stats: dict[str, dict] = {}
+    fp = Path(state_dir) / RECALL_FEEDBACK_FILENAME
+    if not fp.exists():
+        return stats
+    try:
+        lines = fp.read_text(encoding="utf-8", errors="replace").splitlines()
+    except Exception:
+        return stats
+    for line in lines:
+        try:
+            rec = json.loads(line)
+        except Exception:
+            continue
+        if not isinstance(rec, dict):
+            continue
+        if rec.get("event") == "recall" and not rec.get("shadow"):
+            for h in rec.get("hits") or []:
+                if isinstance(h, dict):
+                    slug = str(h.get("slug") or "").strip().lower()
+                    if slug:
+                        d = stats.setdefault(slug, {"recalled": 0, "used": 0, "ignored": 0, "misleading": 0})
+                        d["recalled"] += 1
+        elif rec.get("event") == "judgement":
+            slug = str(rec.get("slug") or "").strip().lower()
+            outcome = str(rec.get("outcome") or "").strip().lower()
+            if slug and outcome in RECALL_OUTCOMES:
+                d = stats.setdefault(slug, {"recalled": 0, "used": 0, "ignored": 0, "misleading": 0})
+                d[outcome] += 1
+    return stats
+
+
+def audit_memory(memory_dir: Path, state_dir: Path | None = None, global_dir: Path | None = None,
+                 review_days: int = 90) -> dict:
+    """Hygiene report for /dream: expired/stale notes, never-used recalls, near-duplicates, broken links."""
+    entries = read_memory_entries(memory_dir)
+    seen = {e["slug"] for e in entries}
+    gdir = Path(global_dir) if global_dir is not None else global_memory_dir()
+    if gdir.exists() and gdir.resolve() != Path(memory_dir).resolve():
+        for ge in read_memory_entries(gdir):
+            if ge["slug"] not in seen:
+                ge["scope"] = "global"
+                entries.append(ge)
+    today = datetime.now()
+    expired: list[dict] = []
+    stale: list[dict] = []
+    for e in entries:
+        exp = _parse_date(e.get("expires"))
+        if exp and exp < today:
+            expired.append({"slug": e["slug"], "expires": exp.strftime("%Y-%m-%d")})
+            continue
+        ver = _parse_date(e.get("verified"))
+        if ver and (today - ver).days > review_days:
+            stale.append({"slug": e["slug"], "verified": ver.strftime("%Y-%m-%d"),
+                          "days": (today - ver).days})
+
+    tokens: dict[str, set[str]] = {}
+    for e in entries:
+        toks = set(tokenize_doc((e.get("description") or "") + "\n" + (e.get("body") or "")))
+        if len(toks) >= 8:
+            tokens[e["slug"]] = toks
+    near_dups: list[dict] = []
+    slugs_sorted = sorted(tokens)
+    for i, a in enumerate(slugs_sorted):
+        ta = tokens[a]
+        for b in slugs_sorted[i + 1:]:
+            tb = tokens[b]
+            inter = len(ta & tb)
+            if inter < 6:
+                continue
+            jac = inter / len(ta | tb)
+            if jac >= 0.5:
+                near_dups.append({"a": a, "b": b, "jaccard": round(jac, 3)})
+    near_dups.sort(key=lambda d: d["jaccard"], reverse=True)
+
+    all_slugs = {e["slug"] for e in entries}
+    broken: list[dict] = []
+    for e in entries:
+        for link in extract_links(e.get("body") or ""):
+            if link not in all_slugs:
+                broken.append({"slug": e["slug"], "link": link})
+
+    stats = _feedback_stats(state_dir) if state_dir is not None else {}
+    unused: list[dict] = []
+    for e in entries:
+        st = stats.get(e["slug"].lower())
+        if not st:
+            continue
+        if st["recalled"] >= 3 and st["used"] == 0:
+            unused.append({"slug": e["slug"], "recalled": st["recalled"],
+                           "ignored": st["ignored"], "misleading": st["misleading"]})
+    unused.sort(key=lambda d: (-d["ignored"] - 2 * d["misleading"], -d["recalled"]))
+    return {
+        "total": len(entries),
+        "expired": expired,
+        "stale": stale,
+        "unused": unused,
+        "near_duplicates": near_dups[:12],
+        "broken_links": broken,
+    }
+
+
+def format_audit(report: dict) -> str:
+    lines = [f"Memory audit: {report['total']} notes"]
+    if report["expired"]:
+        lines.append("Expired (expires: date passed — re-verify or delete):")
+        for it in report["expired"]:
+            lines.append(f"  - {it['slug']} (expired {it['expires']})")
+    if report["stale"]:
+        lines.append("Stale (verified: older than review window — re-verify):")
+        for it in report["stale"]:
+            lines.append(f"  - {it['slug']} (verified {it['verified']}, {it['days']} days ago)")
+    if report["unused"]:
+        lines.append("Recalled repeatedly but never used (tighten description or merge/remove):")
+        for it in report["unused"]:
+            lines.append(f"  - {it['slug']}: recalled={it['recalled']} ignored={it['ignored']} misleading={it['misleading']}")
+    if report["near_duplicates"]:
+        lines.append("Near-duplicates (consider merging; update MEMORY.md and [[links]]):")
+        for it in report["near_duplicates"]:
+            lines.append(f"  - {it['a']} <-> {it['b']} (jaccard {it['jaccard']})")
+    if report["broken_links"]:
+        lines.append("Broken [[links]] (target memory does not exist):")
+        for it in report["broken_links"]:
+            lines.append(f"  - {it['slug']} -> [[{it['link']}]]")
+    if len(lines) == 1:
+        lines.append("Nothing to flag.")
+    return "\n".join(lines)
+
+
 def extract_json(text: str) -> dict | None:
     if not text:
         return None
@@ -2018,7 +2287,7 @@ def main(argv: list[str]) -> int:
     except Exception:
         pass
     if len(argv) < 2:
-        print("usage: memory_core.py search <query> | list | skills | triggers", file=sys.stderr)
+        print("usage: memory_core.py search <query> | list | skills | triggers | audit [--json]", file=sys.stderr)
         return 2
     cmd = argv[1]
     cwd = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
@@ -2047,6 +2316,22 @@ def main(argv: list[str]) -> int:
     if cmd == "list":
         for e in read_memory_entries(memory_dir):
             print(f"[{e['type']}] {e['slug']} — {e['description']}")
+        gdir = global_memory_dir()
+        if gdir.exists() and gdir.resolve() != memory_dir.resolve():
+            for e in read_memory_entries(gdir):
+                print(f"[{e['type']}·global] {e['slug']} — {e['description']}")
+        return 0
+    if cmd == "audit":
+        state_dir = proj_dir / ".living-memory-state"
+        env_state = os.environ.get("LIVING_MEMORY_STATE_DIR")
+        if env_state:
+            state_dir = Path(env_state)
+        report = audit_memory(memory_dir, state_dir=state_dir,
+                              review_days=int(load_config(root).get("memory_review_days", 90)))
+        if "--json" in argv[2:]:
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+        else:
+            print(format_audit(report))
         return 0
     if cmd == "skills":
         for s in list_skills(root):

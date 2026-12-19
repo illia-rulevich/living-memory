@@ -39,11 +39,16 @@ def main() -> int:
         fp = str(tool_input.get("file_path") or tool_input.get("path") or "")
 
         memory_touched = False
+        global_touched = False
         if fp and tool_name in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
             if path_is_under(fp, ctx.memory_dir) and fp.lower().endswith(".md"):
                 state["memory_writes"] = int(state.get("memory_writes", 0)) + 1
                 state["last_memory_write"] = fp
                 memory_touched = True
+            elif path_is_under(fp, ctx.global_memory_dir) and fp.lower().endswith(".md"):
+                state["memory_writes"] = int(state.get("memory_writes", 0)) + 1
+                state["last_memory_write"] = fp
+                global_touched = True
             for sd in ctx.skills_dirs():
                 if path_is_under(fp, sd):
                     state["skill_writes"] = int(state.get("skill_writes", 0)) + 1
@@ -52,6 +57,8 @@ def main() -> int:
 
         if memory_touched:
             git_commit(ctx.memory_dir, f"memory: update {Path(fp).name}")
+        if global_touched:
+            git_commit(ctx.global_memory_dir, f"memory: update {Path(fp).name}")
 
         nudge_text = ""
         cfg = ctx.config

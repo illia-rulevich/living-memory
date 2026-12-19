@@ -40,10 +40,14 @@ def main() -> int:
         skills_hint = ", ".join(str(d) for d in skills_dirs) if skills_dirs else str(ctx.project_root / ".claude" / "skills")
         protocol = (
             "Memory protocol (living-memory):\n"
-            f"- Memory dir: {ctx.memory_dir} (one fact per .md file + MEMORY.md index; native memory rules apply).\n"
-            "- Save durable facts/preferences proactively, without waiting to be asked; never save ephemeral state or secrets.\n"
-            f"- Repeatable, verified procedures -> project skill SKILL.md under {skills_hint} with a description that says when to use it; update existing skills instead of duplicating.\n"
-            "- Commands: /living-memory:reflect (consolidate session), /living-memory:dream (dedupe/consolidate memory + audit skills), /living-memory:recall <query>."
+            f"- Project memory dir: {ctx.memory_dir} (one fact per .md file + MEMORY.md index; native memory rules apply).\n"
+            f"- Global memory dir (cross-project facts: user style/preferences, machine, gateways, tool quirks): {ctx.global_memory_dir}\n"
+            "- Read the living-memory skill before writing memory: note template, routing rules (fact vs feedback vs skill vs global), good description examples, frontmatter options (paths:, triggers:, failure_codes:, verified:, expires:).\n"
+            "- Save durable project facts, decisions, user corrections and verified procedures proactively; update an existing note instead of creating a duplicate; never save ephemeral state or secrets.\n"
+            "- User rules/preferences -> type `feedback` with **Why:** and **How to apply:** lines.\n"
+            f"- Repeatable verified procedures -> project skill SKILL.md under {skills_hint} with a description that says when to use it; update existing skills instead of duplicating.\n"
+            "- Recalled excerpts are truncated: when a recall shows `Full note: <path>` and the note matters, open the full file before relying on it.\n"
+            "- Commands: /living-memory:reflect (consolidate session), /living-memory:dream (dedupe/consolidate memory + audit skills), /living-memory:recall <query>, /living-memory:search-sessions <query>."
         )
 
         cap = int(cfg.get("session_start_max_chars", 9000))
