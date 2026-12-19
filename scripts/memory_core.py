@@ -2007,8 +2007,9 @@ def main(argv: list[str]) -> int:
         if not query.strip():
             print("usage: memory_core.py search <query>", file=sys.stderr)
             return 2
-        mems = search_memory(query, memory_dir, limit=6)
-        skills = search_skills(query, root, limit=4)
+        cfg = load_config(root)
+        mems = search_memory(query, memory_dir, limit=6, cfg=cfg)
+        skills = search_skills(query, root, limit=4, cfg=cfg)
         print(format_recall(mems, skills, max_chars=6000, query=query) or "No matching memories or skills.")
         return 0
     if cmd == "list":
