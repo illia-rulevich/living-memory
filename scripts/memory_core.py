@@ -68,6 +68,12 @@ DEFAULT_CONFIG = {
     "recall_dedup_turns": 20,
     "recall_index_cache": True,
     "recall_threshold_scale": True,
+    "recall_semantic_mode": "auto",
+    "recall_semantic_model": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+    "recall_semantic_min_cos": 0.50,
+    "recall_semantic_max_add": 1,
+    "recall_semantic_doc_chars": 900,
+    "recall_semantic_sync_max_embed": 25,
     "memory_review_days": 90,
     "memory_index_top_n": 150,
     "feedback_excerpt_chars": 400,
@@ -2497,6 +2503,10 @@ def main(argv: list[str]) -> int:
         proj_dir = Path.home() / ".claude" / "projects" / slugify_project(cwd)
     memory_dir = proj_dir / "memory"
     root = find_project_root(cwd)
+    state_dir = proj_dir / ".living-memory-state"
+    env_state = os.environ.get("LIVING_MEMORY_STATE_DIR")
+    if env_state:
+        state_dir = Path(env_state)
 
     if cmd == "search":
         query = " ".join(argv[2:])
@@ -2505,6 +2515,18 @@ def main(argv: list[str]) -> int:
             return 2
         cfg = load_config(root)
         mems = search_memory(query, memory_dir, limit=6, cfg=cfg)
+        if len(mems) < 6:
+            try:
+                from semantic_recall import semantic_candidates
+                seen = {m["slug"] for m in mems}
+                for c in semantic_candidates(query, memory_dir, cfg, state_dir, top_k=5):
+                    if c["slug"] not in seen:
+                        mems.append(c)
+                        seen.add(c["slug"])
+                    if len(mems) >= 6:
+                        break
+            except Exception:
+                pass
         skills = search_skills(query, root, limit=4, cfg=cfg)
         print(format_recall(mems, skills, max_chars=6000, query=query) or "No matching memories or skills.")
         return 0
@@ -2516,11 +2538,6 @@ def main(argv: list[str]) -> int:
             for e in read_memory_entries(gdir):
                 print(f"[{e['type']}·global] {e['slug']} — {e['description']}")
         return 0
-    if cmd in ("audit", "reindex"):
-        state_dir = proj_dir / ".living-memory-state"
-        env_state = os.environ.get("LIVING_MEMORY_STATE_DIR")
-        if env_state:
-            state_dir = Path(env_state)
     if cmd == "reindex":
         top_n = int(load_config(root).get("memory_index_top_n", 150))
         rest = argv[2:]

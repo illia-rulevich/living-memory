@@ -126,9 +126,15 @@ reports >200 lines, `/dream` rebuilds it with `memory_core.py reindex` (usage-ra
   numeric/date tokens are not identifiers; dotted expressions (`x.Level`) only pass the gate on a strong
   full/long identifier. With `recall_threshold_scale` (default true) the absolute IDF/score thresholds
   scale by `idf_max(N) / ref` (memory ref 4.0 ≈ 81 notes, skills 2.4 ≈ 16 skills), keeping selectivity
-  stable as the corpus grows or shrinks; set false to use raw values. Applies `recall_max_chars`,
-  deduplicates shown entries within `recall_dedup_turns`, logs hits and zero-hit prompts to
-  `recall-feedback.jsonl`. Validate threshold changes with
+  stable as the corpus grows or shrinks; set false to use raw values. Optional semantic layer
+  (`recall_semantic_mode: auto`, needs the optional `fastembed` package): when BM25 returned fewer
+  than `recall_limit` notes, adds at most `recall_semantic_max_add` (1) memory whose multilingual
+  embedding cosine with the prompt is >= `recall_semantic_min_cos` (0.50) – catches paraphrases and
+  Russian query <-> English note matches; vectors are cached in the state dir and refreshed
+  incrementally (big cold rebuilds happen in a detached background process). Tested gain on the
+  OmO judged benchmark: helpful hit@1 .31 -> .52, direct .24 -> .37, injection precision .87 -> .82.
+  Applies `recall_max_chars`, deduplicates shown entries within `recall_dedup_turns`, logs hits and
+  zero-hit prompts to `recall-feedback.jsonl`. Validate threshold changes with
   `python3 tools/memory_recall_eval.py --memory-dir <dir> --queries <jsonl>`.
 - `PostToolBatch` (`action_recall.py`): selective, throttled action recall, silent unless one of two
   lanes hits:

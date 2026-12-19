@@ -25,6 +25,12 @@ def main() -> int:
         fb = feedback_block(ctx.memory_dir, int(cfg.get("feedback_max_chars", 8000)),
                            int(cfg.get("feedback_excerpt_chars", 400)))
 
+        try:
+            from semantic_recall import prewarm_async
+            prewarm_async(ctx.memory_dir, cfg, ctx.state_dir)
+        except Exception:
+            pass
+
         candidates = candidate_skills(ctx.memory_dir)
         candidate_section = ""
         if candidates:

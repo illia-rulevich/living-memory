@@ -42,6 +42,12 @@ Or per session: `claude --plugin-dir /path/to/living-memory`.
 Defaults in `config.json`; per-project overrides in `<project>/.claude/living-memory.json`.
 Recall IDF/score thresholds scale with corpus size (`recall_threshold_scale`, default on) so the
 defaults calibrated on ~80 notes behave consistently on smaller and larger memories.
+Optional semantic recall (`recall_semantic_mode: auto`, `recall_semantic_min_cos: 0.5`) activates when
+`pip install fastembed` is available in the Python that runs the hooks: a multilingual MiniLM model
+adds a paraphrase/cross-lingual match when lexical BM25 returns too few notes; otherwise the plugin
+stays lexical and stdlib-only. The model is cached in `~/.claude/living-memory/models`
+(`LIVING_MEMORY_MODEL_DIR`), note vectors in the project state dir (incremental, built in the
+background on cold start).
 
 ## Tests
 

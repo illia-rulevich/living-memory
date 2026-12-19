@@ -1,0 +1,157 @@
+"""Tests for the optional semantic recall layer (fakes stand in for fastembed)."""
+from __future__ import annotations
+
+import os
+import sys
+import types
+
+import pytest
+
+from conftest import PLUGIN_ROOT, SCRIPTS
+
+sys.path.insert(0, str(SCRIPTS))
+import memory_core as mc  # noqa: E402
+import semantic_recall as sr  # noqa: E402
+
+
+class FakeTextEmbedding:
+    calls: list[str] = []
+
+    def __init__(self, model_name=None, cache_dir=None):
+        self.model_name = model_name
+        self.cache_dir = cache_dir
+
+    def embed(self, texts, batch_size=32):
+        import numpy as np
+        for t in texts:
+            low = str(t).lower()
+            FakeTextEmbedding.calls.append(str(t))
+            if "hiddenword" in low or "загадк" in low:
+                v = [1.0, 0.0, 0.0]
+            elif "beta" in low:
+                v = [0.0, 1.0, 0.0]
+            else:
+                v = [0.0, 0.0, 1.0]
+            yield np.asarray(v, dtype=np.float32)
+
+
+def _fake_fastembed(monkeypatch):
+    pytest.importorskip("numpy")
+    mod = types.ModuleType("fastembed")
+    mod.TextEmbedding = FakeTextEmbedding
+    monkeypatch.setitem(sys.modules, "fastembed", mod)
+    monkeypatch.setattr(sr, "_MODEL", None)
+    monkeypatch.setattr(sr, "_MODEL_NAME", "")
+    FakeTextEmbedding.calls = []
+
+
+def _cfg(**over):
+    cfg = dict(mc.DEFAULT_CONFIG)
+    cfg.update({"recall_semantic_mode": "auto", "recall_semantic_min_cos": 0.5})
+    cfg.update(over)
+    return cfg
+
+
+def test_semantic_candidates_filter_rank_and_cache(env, monkeypatch, tmp_path):
+    _fake_fastembed(monkeypatch)
+    monkeypatch.setenv("LIVING_MEMORY_GLOBAL_DIR", str(env.global_dir))
+    monkeypatch.setenv("LIVING_MEMORY_MODEL_DIR", str(tmp_path / "models"))
+    env.add_memory("hidden-note", "Описание без ключевых слов",
+                   "The vault phrase is hiddenword-77. See [[other-note]].")
+    env.add_memory("beta-note", "beta facts", "beta body")
+    env.add_memory("feedback-note", "hiddenword feedback rule", "body", mtype="feedback")
+    env.add_memory("disabled-note", "hiddenword disabled note", "body", extra_fm="auto_recall: false\n")
+    env.add_global_memory("global-hidden", "hiddenword global", "global hiddenword body")
+    cfg = _cfg()
+
+    res = sr.semantic_candidates("расскажи загадку", env.memory_dir, cfg, env.state_dir)
+    slugs = [r["slug"] for r in res]
+    assert set(slugs) == {"hidden-note", "global-hidden"}
+    assert "feedback-note" not in slugs and "disabled-note" not in slugs and "beta-note" not in slugs
+    hn = next(r for r in res if r["slug"] == "hidden-note")
+    assert hn["_semantic"] is True and hn["_score"] == 10.0 and hn["_cos"] == 1.0
+    assert hn["related"] == ["other-note"] and "hiddenword-77" in hn["body"]
+    gh = next(r for r in res if r["slug"] == "global-hidden")
+    assert gh["scope"] == "global"
+
+    # first call embedded 3 candidate docs + 1 query
+    assert len(FakeTextEmbedding.calls) == 4
+    # second identical call: only the query is embedded again (docs come from cache)
+    sr.semantic_candidates("расскажи загадку", env.memory_dir, cfg, env.state_dir)
+    assert len(FakeTextEmbedding.calls) == 5
+    # editing one note re-embeds only that note (+ query)
+    env.add_memory("hidden-note", "Описание без ключевых слов",
+                   "The vault phrase is hiddenword-88, updated body.")
+    sr.semantic_candidates("расскажи загадку", env.memory_dir, cfg, env.state_dir)
+    assert len(FakeTextEmbedding.calls) == 7
+    assert list(env.state_dir.glob("embed-cache-*.pkl"))
+
+
+def test_semantic_threshold_and_missing_dependency(env, monkeypatch, tmp_path):
+    _fake_fastembed(monkeypatch)
+    monkeypatch.setenv("LIVING_MEMORY_GLOBAL_DIR", str(env.global_dir))
+    monkeypatch.setenv("LIVING_MEMORY_MODEL_DIR", str(tmp_path / "models"))
+    env.add_memory("hidden-note", "Vault", "hiddenword inside")
+    assert [r["slug"] for r in sr.semantic_candidates("beta query", env.memory_dir, _cfg(), env.state_dir)] == []
+    assert sr.semantic_candidates("beta query", env.memory_dir, _cfg(recall_semantic_min_cos=1.1), env.state_dir) == []
+    # mode off -> no model usage
+    FakeTextEmbedding.calls = []
+    assert sr.semantic_candidates("загадка", env.memory_dir, _cfg(recall_semantic_mode="off"), env.state_dir) == []
+    assert FakeTextEmbedding.calls == []
+    # fastembed missing -> silent [] fallback
+    monkeypatch.setitem(sys.modules, "fastembed", None)
+    monkeypatch.setattr(sr, "_MODEL", None)
+    assert sr.semantic_candidates("загадка", env.memory_dir, _cfg(), env.state_dir) == []
+
+
+def test_user_prompt_submit_adds_one_semantic_memory(env, monkeypatch, tmp_path):
+    pytest.importorskip("numpy")
+    fake_lib = tmp_path / "fake_lib"
+    fake_lib.mkdir()
+    (fake_lib / "fastembed.py").write_text(
+        "import numpy as np\n"
+        "class TextEmbedding:\n"
+        "    def __init__(self, model_name=None, cache_dir=None): pass\n"
+        "    def embed(self, texts, batch_size=32):\n"
+        "        for t in texts:\n"
+        "            low = str(t).lower()\n"
+        "            if 'hiddenword' in low or 'загадк' in low: v = [1.0, 0.0, 0.0]\n"
+        "            elif 'beta' in low: v = [0.0, 1.0, 0.0]\n"
+        "            else: v = [0.0, 0.0, 1.0]\n"
+        "            yield np.asarray(v, dtype=np.float32)\n",
+        encoding="utf-8",
+    )
+    env.add_memory("hidden-note", "Vault phrase", "The vault phrase is hiddenword-77.")
+    import numpy as _np
+    np_site = os.path.dirname(os.path.dirname(_np.__file__))
+    extra = {"PYTHONPATH": os.pathsep.join([str(fake_lib), np_site])}
+    out = env.hook_json("user_prompt_submit.py", env.event(prompt="Расскажи загадку"), extra_env=extra)
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert "hidden-note" in ctx
+    rec = env.feedback_records()[-1]
+    assert rec["hits"] and rec["hits"][0]["slug"] == "hidden-note"
+    assert list(env.state_dir.glob("embed-cache-*.pkl"))
+    # repeated identical prompt is deduped by recall state
+    again = env.hook_json("user_prompt_submit.py", env.event(prompt="Расскажи загадку"), extra_env=extra)
+    assert again == {}
+
+
+def test_semantic_big_cold_cache_spawns_background_build(env, monkeypatch, tmp_path):
+    _fake_fastembed(monkeypatch)
+    monkeypatch.setenv("LIVING_MEMORY_GLOBAL_DIR", str(env.global_dir))
+    monkeypatch.setenv("LIVING_MEMORY_MODEL_DIR", str(tmp_path / "models"))
+    env.add_memory("hidden-note", "Vault", "hiddenword inside")
+    env.add_memory("beta-note", "beta facts", "beta body")
+    spawned = []
+    monkeypatch.setattr(sr, "_spawn_bg", lambda *a, **k: spawned.append(a) or True)
+    cfg = _cfg(recall_semantic_sync_max_embed=0)
+    FakeTextEmbedding.calls = []
+    assert sr.semantic_candidates("загадка", env.memory_dir, cfg, env.state_dir) == []
+    assert len(spawned) == 1
+    assert FakeTextEmbedding.calls == []  # hook did not block on cold embedding
+    # the background builder embeds synchronously, after which semantic recall works
+    assert sr._build_vectors(env.memory_dir, cfg, env.state_dir) == 2
+    FakeTextEmbedding.calls = []
+    res = sr.semantic_candidates("загадка", env.memory_dir, cfg, env.state_dir)
+    assert [r["slug"] for r in res] == ["hidden-note"]
+    assert len(FakeTextEmbedding.calls) == 1  # only the query
