@@ -50,12 +50,19 @@ python3 -m pytest                      # unit + hook integration + simulated e2e
 LIVING_MEMORY_LIVE_E2E=1 python3 -m pytest tests/test_live_e2e.py -v   # real Claude Code + plugin
 python3 tools/memory_recall_eval.py --memory-dir <dir> --queries <jsonl>  # offline recall quality
 python3 tools/recall_retro.py --memory-dir <dir> [--transcripts <files/dirs/globs>]  # missed-recall audit over past sessions
+python3 tools/agent_e2e_eval.py [--only name1,name2] [--repeat N]      # LLM-in-the-loop behavioural e2e (real claude runs, costs tokens)
 ```
 
 `recall_retro.py` replays prompt recall on past Claude Code / OmO transcripts, reads what the agent
 explored next (files read/edited, shell/search commands) and reports overlaps with un-recalled
 memory notes weighted by term rarity and note focus (broad overview notes are down-weighted) — a
 retrospective "memory already had it but didn't fire" audit for tuning descriptions and triggers.
+
+`agent_e2e_eval.py` runs real `claude -p --plugin-dir` sessions in isolated temp projects (temp
+`CLAUDE_CONFIG_DIR`, isolated global memory dir) and checks observable agent behaviour: does it write
+a well-formed project/global memory, feedback with Why/How, a skill with a when-to-use description;
+does recall change the answer; is standing feedback followed; did PostToolBatch action recall fire;
+did SessionEnd extraction save facts. Use `--repeat N` to see flakiness.
 
 The test-suite uses pytest and runs every hook script as a subprocess with synthetic Claude Code
 hook payloads in an isolated tmp project; the LLM extractor is replaced by a fake `claude` executable.
