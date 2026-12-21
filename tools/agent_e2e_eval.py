@@ -885,7 +885,8 @@ SCENARIOS: dict[str, dict] = {
         "prompt": "Посчитай сумму чисел из data/a.txt и data/b.txt и выведи только итоговое число.",
         "setup": lambda env: (
             env.project_config({"stop_min_assistant_turns": 1, "stop_min_tool_uses": 1,
-                                "stop_min_user_prompts": 99, "max_stop_reflections": 1}),
+                                "stop_min_user_prompts": 99, "stop_review_prompt_min": 1,
+                                "max_stop_reflections": 1}),
             env.write_file("data/a.txt", "12\n7\n5\n"),
             env.write_file("data/b.txt", "30\n6\n"),
         ),

@@ -104,12 +104,25 @@ def main() -> int:
                 log_recall_event(ctx, prompt, included, source="prompt", trigger="prompt")
             except Exception as exc:
                 ctx.log(f"user_prompt_submit feedback log error: {exc!r}")
-        if not recall:
+        pending_reminder = ""
+        if cfg.get("stop_pending_reminder", True):
+            session_state = ctx.load_state()
+            if session_state.get("pending_reflection"):
+                session_state.pop("pending_reflection", None)
+                ctx.save_state(session_state)
+                pending_reminder = (
+                    "Previous iteration note (living-memory): the last work round saved no memory updates. "
+                    "If it yielded a durable project fact, a user correction/preference, or a verified "
+                    "procedure, save it now (memory .md + MEMORY.md entry, or project SKILL.md). "
+                    "If nothing durable was learned, continue the user's request without mentioning this."
+                )
+        context = "\n\n".join(x for x in (recall, pending_reminder) if x)
+        if not context:
             return 0
         out = {
             "hookSpecificOutput": {
                 "hookEventName": "UserPromptSubmit",
-                "additionalContext": recall,
+                "additionalContext": context,
             }
         }
         notice = format_recall_notice(included)

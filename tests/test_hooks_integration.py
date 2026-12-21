@@ -477,3 +477,60 @@ def test_pre_compact_skips_when_extract_disabled(env, fake_claude):
     env.run_hook("pre_compact.py", env.event(hook_event_name="PreCompact", trigger="auto"),
                  extra_env=fake_claude.env_extra())
     assert not fake_claude.log_file.exists()
+
+
+def single_prompt_work_transcript(env, prompt: str = "implement the feature"):
+    entries = [user_msg(prompt)]
+    for i in range(6):
+        entries.append(assistant_msg(f"Working on step {i}. " + ("lorem ipsum " * 20), [
+            {"name": "Bash", "input": {"command": f"echo step{i}a"}},
+            {"name": "Read", "input": {"file_path": str(env.project / "src" / "main.py")}},
+        ]))
+    env.write_transcript(entries)
+
+
+def test_stop_single_prompt_round_sets_pending_instead_of_blocking(env):
+    single_prompt_work_transcript(env)
+    assert env.hook_json("stop.py", env.event(stop_hook_active=False)) == {}
+    state = json.loads((env.state_dir / f"{env.session_id}.json").read_text(encoding="utf-8"))
+    assert state.get("pending_reflection")
+    assert int(state.get("reflections_count", 0)) == 0
+    # next user prompt receives a soft one-shot reminder (no Stop block, no loop)
+    submit = env.hook_json("user_prompt_submit.py", env.event(prompt="ок, спасибо", hook_event_name="UserPromptSubmit"))
+    ctx = submit["hookSpecificOutput"]["additionalContext"]
+    assert "Previous iteration note" in ctx and "save it now" in ctx
+    state2 = json.loads((env.state_dir / f"{env.session_id}.json").read_text(encoding="utf-8"))
+    assert "pending_reflection" not in state2
+    assert env.hook_json("user_prompt_submit.py", env.event(prompt="ок, спасибо", hook_event_name="UserPromptSubmit")) == {}
+
+
+def test_stop_review_round_blocks_without_writes(env):
+    entries = [user_msg("implement the feature")]
+    for i in range(3):
+        entries.append(assistant_msg(f"Working {i}. " + ("lorem ipsum " * 20), [
+            {"name": "Bash", "input": {"command": f"echo a{i}"}},
+            {"name": "Read", "input": {"file_path": str(env.project / "src" / "main.py")}},
+        ]))
+    entries.append(user_msg("теперь поправь края"))
+    for i in range(3):
+        entries.append(assistant_msg(f"Fixing {i}. " + ("dolor sit " * 20), [
+            {"name": "Bash", "input": {"command": f"echo b{i}"}},
+            {"name": "Read", "input": {"file_path": str(env.project / "src" / "main.py")}},
+        ]))
+    env.write_transcript(entries)
+    out = env.hook_json("stop.py", env.event(stop_hook_active=False))
+    assert out.get("decision") == "block"
+    assert "short sentence" in out["reason"]
+
+
+def test_stop_single_prompt_with_correction_wording_blocks(env):
+    single_prompt_work_transcript(env, prompt="Нет, так не делай: у нас принято использовать unittest")
+    out = env.hook_json("stop.py", env.event(stop_hook_active=False))
+    assert out.get("decision") == "block"
+
+
+def test_stop_pending_disabled_falls_back_to_block(env):
+    single_prompt_work_transcript(env)
+    env.project_config({"stop_pending_reminder": False})
+    out = env.hook_json("stop.py", env.event(stop_hook_active=False))
+    assert out.get("decision") == "block"

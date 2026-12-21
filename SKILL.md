@@ -158,8 +158,14 @@ reports >200 lines, `/dream` rebuilds it with `memory_core.py reindex` (usage-ra
   dirs), periodically nudges to save learnings.
 - `PreCompact`: extracts durable facts into memory right before context compaction (`reflect_bg.py`
   detached), so facts from the early part of a long session are not lost.
-- `Stop`: per substantive iteration that saved nothing (baseline advances after each reflection,
-  capped by `max_stop_reflections`), blocks stop once to request a short reflection.
+- `Stop`: per substantive iteration that saved nothing, triggers only on a review signal — the delta
+  spans a review round (`delta user_prompts >= stop_review_prompt_min`, default 2: the user came back
+  after seeing an earlier result) or a new user prompt contains correction/preference wording — then
+  blocks once to request a short reflection (baseline advances after each reflection, capped by
+  `max_stop_reflections`). A plain single-prompt implementation round is not blocked: with
+  `stop_pending_reminder` (default true) it is marked `pending_reflection` and `UserPromptSubmit`
+  delivers a one-shot soft reminder on the next user prompt; if the user never returns, SessionEnd
+  extraction still covers the session.
 - `SessionEnd`: runs a detached cheap model (`extract_model`, default `haiku`) over the full transcript
   to add durable facts and skill candidates, and judges usefulness of recalled entries
   (`used|ignored|misleading` + evidence + suggestion) into `recall-feedback.jsonl` (duplicate

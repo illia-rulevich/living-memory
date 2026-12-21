@@ -18,6 +18,8 @@ DEFAULT_CONFIG = {
     "stop_min_assistant_turns": 6,
     "stop_min_tool_uses": 12,
     "stop_min_user_prompts": 3,
+    "stop_review_prompt_min": 2,
+    "stop_pending_reminder": True,
     # prompt recall (BM25F + evidence gate)
     "recall_limit": 2,
     "recall_max_chars": 1600,
