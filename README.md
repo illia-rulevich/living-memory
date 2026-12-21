@@ -47,7 +47,11 @@ Optional semantic recall (`recall_semantic_mode: auto`, `recall_semantic_min_cos
 adds a paraphrase/cross-lingual match when lexical BM25 returns too few notes; otherwise the plugin
 stays lexical and stdlib-only. The model is cached in `~/.claude/living-memory/models`
 (`LIVING_MEMORY_MODEL_DIR`), note vectors in the project state dir (incremental, built in the
-background on cold start).
+background on cold start). To avoid reloading the model in every fresh hook process, queries use a
+local long-lived daemon (`embed_daemon.py`, 127.0.0.1, status file in the state dir, idle exit after
+`recall_semantic_daemon_idle_seconds` = 3600 s); it is started at SessionStart or lazily on the first
+semantic prompt, and a hook falls back to direct in-process embedding if the daemon is unavailable.
+Set `recall_semantic_daemon: false` or `LIVING_MEMORY_EMBED_DAEMON=0` to disable it.
 
 ## Tests
 

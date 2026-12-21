@@ -131,7 +131,11 @@ reports >200 lines, `/dream` rebuilds it with `memory_core.py reindex` (usage-ra
   than `recall_limit` notes, adds at most `recall_semantic_max_add` (1) memory whose multilingual
   embedding cosine with the prompt is >= `recall_semantic_min_cos` (0.50) – catches paraphrases and
   Russian query <-> English note matches; vectors are cached in the state dir and refreshed
-  incrementally (big cold rebuilds happen in a detached background process). Tested gain on the
+  incrementally (big cold rebuilds happen in a detached background process). Queries are embedded by
+  a local long-lived daemon (`embed_daemon.py`, status in the state dir, idle exit after
+  `recall_semantic_daemon_idle_seconds`, default 3600 s) started at SessionStart or lazily; if it is
+  down/unavailable, the hook embeds directly in-process. Disable with `recall_semantic_daemon: false`
+  or `LIVING_MEMORY_EMBED_DAEMON=0`. Tested gain on the
   OmO judged benchmark: helpful hit@1 .31 -> .52, direct .24 -> .37, injection precision .87 -> .82.
   Applies `recall_max_chars`, deduplicates shown entries within `recall_dedup_turns`, logs hits and
   zero-hit prompts to `recall-feedback.jsonl`. Validate threshold changes with

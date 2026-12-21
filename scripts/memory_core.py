@@ -74,6 +74,10 @@ DEFAULT_CONFIG = {
     "recall_semantic_max_add": 1,
     "recall_semantic_doc_chars": 900,
     "recall_semantic_sync_max_embed": 25,
+    "recall_semantic_daemon": True,
+    "recall_semantic_daemon_idle_seconds": 3600,
+    "recall_semantic_daemon_timeout": 2.0,
+    "recall_semantic_daemon_build_timeout": 60.0,
     "memory_review_days": 90,
     "memory_index_top_n": 150,
     "feedback_excerpt_chars": 400,
@@ -1102,10 +1106,19 @@ def _rank_index(index: dict, query: str, cfg: dict, kind: str) -> list[dict]:
             score *= ref_prior
         head_frac = head_idf_sum / total_q_idf if total_q_idf > 0 else 0.0
         if is_skill:
-            gate = id_matched or (
-                head_matched >= 2
-                and head_frac >= skill_head_frac_min
-                and max_head_idf >= skill_head_idf_min
+            gate = (
+                id_matched
+                or (
+                    head_matched >= 2
+                    and head_frac >= skill_head_frac_min
+                    and max_head_idf >= skill_head_idf_min
+                )
+                # Multi-term head match is valid even when no single term is
+                # rare enough (e.g. "build lint" query with only common terms).
+                or (
+                    head_matched >= 3
+                    and head_frac >= skill_head_frac_min
+                )
             )
         else:
             gate = (

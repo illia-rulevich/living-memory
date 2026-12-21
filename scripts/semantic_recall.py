@@ -14,6 +14,7 @@ lives in ~/.claude/living-memory/models (override LIVING_MEMORY_MODEL_DIR).
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import pickle
@@ -72,6 +73,211 @@ def _embed(model, texts: list[str]) -> list:
             a = a / n
         vecs.append(a)
     return vecs
+
+
+def daemon_enabled(cfg: dict) -> bool:
+    env = os.environ.get("LIVING_MEMORY_EMBED_DAEMON")
+    if env is not None and str(env).strip().lower() in ("0", "off", "false", "no", "disabled"):
+        return False
+    return bool(cfg.get("recall_semantic_daemon", True))
+
+
+def _model_tag(model_name: str) -> str:
+    return hashlib.sha1(str(model_name).encode("utf-8")).hexdigest()[:8]
+
+
+def daemon_status_path(state_dir: Path, model_name: str) -> Path:
+    return Path(state_dir) / f"embed-daemon-{_model_tag(model_name)}.json"
+
+
+def daemon_lock_path(state_dir: Path, model_name: str) -> Path:
+    return Path(state_dir) / f"embed-daemon-{_model_tag(model_name)}.lock"
+
+
+def _model_cache_present() -> bool:
+    """True when the fastembed cache already has content (fresh-run / test gate)."""
+    try:
+        d = _model_dir()
+        return d.is_dir() and any(d.iterdir())
+    except Exception:
+        return False
+
+
+def _fastembed_available() -> bool:
+    try:
+        if "fastembed" in sys.modules:
+            return sys.modules["fastembed"] is not None
+        import importlib.util
+        return importlib.util.find_spec("fastembed") is not None
+    except Exception:
+        return False
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        try:
+            import ctypes
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.OpenProcess(0x1000, False, int(pid))  # QUERY_LIMITED_INFORMATION
+            if not handle:
+                return False
+            try:
+                code = ctypes.c_ulong(0)
+                ok = kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+                return bool(ok) and int(code.value) == 259  # STILL_ACTIVE
+            finally:
+                kernel32.CloseHandle(handle)
+        except Exception:
+            return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except Exception:
+        return False
+
+
+def _read_daemon_status(path: Path) -> dict | None:
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            pid = int(data.get("pid") or 0)
+            port = int(data.get("port") or 0)
+            if pid > 0 and 0 < port < 65536:
+                return data
+    except Exception:
+        pass
+    return None
+
+
+def _http_json(port: int, method: str, path: str, body: dict | None, timeout: float):
+    conn = None
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", int(port), timeout=float(timeout))
+        headers = {"Accept": "application/json"}
+        data = None
+        if body is not None:
+            data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            headers["Content-Type"] = "application/json; charset=utf-8"
+            headers["Content-Length"] = str(len(data))
+        conn.request(method, path, body=data, headers=headers)
+        resp = conn.getresponse()
+        raw = resp.read(5_000_000)
+        if resp.status != 200:
+            return None
+        return json.loads(raw.decode("utf-8"))
+    except Exception:
+        return None
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _daemon_alive(port: int, model_name: str, timeout: float = 0.5) -> bool:
+    data = _http_json(port, "GET", "/health", None, timeout)
+    return bool(isinstance(data, dict) and data.get("ok")
+                and data.get("model") == model_name)
+
+
+def daemon_embed(texts: list[str], cfg: dict, state_dir: Path,
+                 timeout: float | None = None) -> list | None:
+    """Embed texts via the local daemon. Returns None when it is unavailable."""
+    if not texts or not daemon_enabled(cfg):
+        return None
+    model_name = str(cfg.get("recall_semantic_model") or DEFAULT_MODEL)
+    status = _read_daemon_status(daemon_status_path(Path(state_dir), model_name))
+    if not status or not _pid_alive(int(status["pid"])):
+        return None
+    if timeout is None:
+        try:
+            timeout = float(cfg.get("recall_semantic_daemon_timeout", 2.0))
+        except Exception:
+            timeout = 2.0
+    timeout = max(0.2, float(timeout))
+    resp = _http_json(int(status["port"]), "POST", "/embed",
+                      {"texts": [str(t) for t in texts], "model": model_name},
+                      timeout)
+    if not isinstance(resp, dict) or resp.get("model") != model_name:
+        return None
+    vecs = resp.get("vectors")
+    if not isinstance(vecs, list) or len(vecs) != len(texts):
+        return None
+    try:
+        import numpy as np
+        out = []
+        for v in vecs:
+            a = np.asarray(v, dtype=np.float32)
+            n = float((a * a).sum()) ** 0.5
+            if n > 0:
+                a = a / n
+            out.append(a)
+        return out
+    except Exception:
+        return None
+
+
+def ensure_daemon(cfg: dict, state_dir: Path) -> bool:
+    """Return True if a healthy daemon serves this model; spawn one detached otherwise."""
+    if not semantic_enabled(cfg) or not daemon_enabled(cfg):
+        return False
+    if not _model_cache_present() or not _fastembed_available():
+        return False
+    model_name = str(cfg.get("recall_semantic_model") or DEFAULT_MODEL)
+    state_dir = Path(state_dir)
+    status_path = daemon_status_path(state_dir, model_name)
+    status = _read_daemon_status(status_path)
+    if status:
+        if _pid_alive(int(status["pid"])) and _daemon_alive(int(status["port"]), model_name):
+            return True
+        try:
+            status_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+    lock = daemon_lock_path(state_dir, model_name)
+    try:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        if lock.exists():
+            try:
+                if time.time() - lock.stat().st_mtime < 60:
+                    return False
+            except OSError:
+                pass
+            lock.unlink(missing_ok=True)
+        fd = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        os.write(fd, str(os.getpid()).encode())
+        os.close(fd)
+    except Exception:
+        return False
+    try:
+        env = dict(os.environ)
+        env.pop("CLAUDECODE", None)
+        try:
+            idle = int(cfg.get("recall_semantic_daemon_idle_seconds", 3600))
+        except Exception:
+            idle = 3600
+        kwargs = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                      stderr=subprocess.DEVNULL, env=env, close_fds=True)
+        if os.name == "nt":
+            kwargs["creationflags"] = 0x00000008 | 0x00000200 | 0x08000000
+        else:
+            kwargs["start_new_session"] = True
+        subprocess.Popen(
+            [sys.executable, str(Path(__file__).resolve().parent / "embed_daemon.py"),
+             "--state-dir", str(state_dir), "--model", model_name,
+             "--idle-seconds", str(idle)],
+            **kwargs,
+        )
+        return True
+    except Exception:
+        try:
+            lock.unlink(missing_ok=True)
+        except Exception:
+            pass
+        return False
 
 
 def _cache_path(memory_dir: Path, state_dir: Path, model_name: str) -> Path:
@@ -170,23 +376,39 @@ def _missing_and_entries(memory_dir: Path, cfg: dict, state_dir: Path, model_nam
 
 def _build_vectors(memory_dir: Path, cfg: dict, state_dir: Path) -> int:
     """Embed new/changed candidate notes and persist the cache. Returns count embedded."""
-    model = _load_model(cfg)
-    if model is None:
+    if not semantic_enabled(cfg):
         return 0
     model_name = str(cfg.get("recall_semantic_model") or DEFAULT_MODEL)
     max_chars = int(cfg.get("recall_semantic_doc_chars", 900))
     entries, cpath, cache, items, keys, to_embed = _missing_and_entries(
         Path(memory_dir), cfg, Path(state_dir), model_name)
-    if to_embed:
-        vecs = _embed(model, [_doc_text(e, max_chars) for _, e in to_embed])
-        for (key, e), vec in zip(to_embed, vecs):
-            items[key] = {"mtime_ns": e.get("mtime_ns"), "size": e.get("size"), "vec": vec}
-        live = set(keys)
-        for k in list(items.keys()):
-            if k not in live:
-                items.pop(k, None)
-        cache["items"] = items
-        _save_cache(cpath, cache)
+    if not to_embed:
+        return 0
+    texts = [_doc_text(e, max_chars) for _, e in to_embed]
+    vecs = None
+    # A sync rebuild in a hook can reuse the warm daemon; the detached builder
+    # (LIVING_MEMORY_BG=1) embeds directly so it never blocks daemon queries.
+    if daemon_enabled(cfg) and os.environ.get("LIVING_MEMORY_BG") != "1":
+        try:
+            build_timeout = float(cfg.get("recall_semantic_daemon_build_timeout", 60.0))
+        except Exception:
+            build_timeout = 60.0
+        vecs = daemon_embed(texts, cfg, Path(state_dir), timeout=build_timeout)
+        if vecs is not None and len(vecs) != len(texts):
+            vecs = None
+    if vecs is None:
+        model = _load_model(cfg)
+        if model is None:
+            return 0
+        vecs = _embed(model, texts)
+    for (key, e), vec in zip(to_embed, vecs):
+        items[key] = {"mtime_ns": e.get("mtime_ns"), "size": e.get("size"), "vec": vec}
+    live = set(keys)
+    for k in list(items.keys()):
+        if k not in live:
+            items.pop(k, None)
+    cache["items"] = items
+    _save_cache(cpath, cache)
     return len(to_embed)
 
 
@@ -239,17 +461,16 @@ def _spawn_bg(memory_dir: Path, cfg: dict, state_dir: Path) -> bool:
 
 
 def prewarm_async(memory_dir: Path, cfg: dict, state_dir: Path) -> bool:
-    """Called from SessionStart: start a background vector build when the cache is cold."""
+    """Called from SessionStart: start the daemon and a background vector build when cold."""
     if not semantic_enabled(cfg):
         return False
     try:
-        model = _load_model(cfg)
-        if model is None:
-            return False
         model_name = str(cfg.get("recall_semantic_model") or DEFAULT_MODEL)
+        if daemon_enabled(cfg) and _model_cache_present():
+            ensure_daemon(cfg, Path(state_dir))
         _, _, _, _, _, to_embed = _missing_and_entries(Path(memory_dir), cfg, Path(state_dir), model_name)
         sync_max = int(cfg.get("recall_semantic_sync_max_embed", 25))
-        if len(to_embed) > sync_max:
+        if len(to_embed) > sync_max and _model_cache_present() and _fastembed_available():
             return _spawn_bg(Path(memory_dir), cfg, Path(state_dir))
     except Exception:
         return False
@@ -259,10 +480,7 @@ def prewarm_async(memory_dir: Path, cfg: dict, state_dir: Path) -> bool:
 def semantic_candidates(query: str, memory_dir: Path, cfg: dict, state_dir: Path,
                         top_k: int = 5) -> list[dict]:
     """Return memory entries whose embedding cosine with `query` >= recall_semantic_min_cos."""
-    if not query or not str(query).strip():
-        return []
-    model = _load_model(cfg)
-    if model is None:
+    if not query or not str(query).strip() or not semantic_enabled(cfg):
         return []
     try:
         import numpy as np
@@ -284,7 +502,23 @@ def semantic_candidates(query: str, memory_dir: Path, cfg: dict, state_dir: Path
             _build_vectors(Path(memory_dir), cfg, Path(state_dir))
             cache = _load_cache(cpath, model_name)
             items = cache["items"]
-        qvec = _embed(model, [str(query)[:2000]])[0]
+        qtext = str(query)[:2000]
+        qvec = None
+        if daemon_enabled(cfg):
+            vecs = daemon_embed([qtext], cfg, Path(state_dir))
+            if vecs:
+                qvec = vecs[0]
+            else:
+                # Start the daemon detached for the next prompts; this call falls
+                # back to direct in-process embedding.
+                ensure_daemon(cfg, Path(state_dir))
+        if qvec is None:
+            model = _load_model(cfg)
+            if model is None:
+                return []
+            qvec = _embed(model, [qtext])[0]
+            if daemon_enabled(cfg):
+                ensure_daemon(cfg, Path(state_dir))
         scored: list[tuple[float, dict]] = []
         seen_slugs: set[str] = set()
         for key, e in zip(keys, entries):
