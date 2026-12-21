@@ -453,6 +453,11 @@ def test_pre_compact_spawns_extractor_once_per_transcript_state(env, fake_claude
     assert p.returncode == 0 and p.stdout.strip() == ""
     ok = wait_for(lambda: (env.memory_dir / "precompact-fact.md").exists(), timeout=20)
     assert ok, (env.state_dir / "living-memory.log").read_text(encoding="utf-8")
+    # the memory file is written before git_commit + ledger update; wait for the extractor to
+    # release its per-session lock, otherwise the next spawn would be skipped as "already running"
+    ledger = env.state_dir / "reflected_sessions.json"
+    assert wait_for(lambda: ledger.exists() and not list(env.state_dir.glob("extract-*.lock")), timeout=20), \
+        (env.state_dir / "living-memory.log").read_text(encoding="utf-8")
     assert fake_claude.log_file.read_text(encoding="utf-8").count("<<<CALL>>>") == 1
     state = env.recall_state()  # not the hook state file; read the generic state file instead
     hook_state = json.loads((env.state_dir / f"{env.session_id}.json").read_text(encoding="utf-8"))
