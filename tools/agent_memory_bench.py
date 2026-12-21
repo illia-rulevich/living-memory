@@ -13,9 +13,12 @@ systems can add adapters with the same three methods:
     recall_prompt(query)            -> ordered list of note ids
     recall_action(case)             -> ordered list of note ids
 
-Metrics are precision-first: hit@1/hit@2/MRR on positives, micro precision over
-everything returned, false-positive rate on cases with expected == [] and
-zero-hit rate on positives.
+Metrics are precision-first, but injected precision is always reported together
+with decision accuracy / F1 so abstention can't game it: hit@1/hit@2/MRR on
+positives, injected_precision (micro precision over returned notes; silence is
+not counted), decision_accuracy (positive -> top-1 expected, negative -> empty),
+F1 of injected precision and positive-case recall, zero-hit rate on positives
+and false-positive rate on cases with expected == [].
 
 Usage:
   python3 tools/agent_memory_bench.py [--json] [--label NAME]
@@ -196,7 +199,7 @@ def _round(x: float) -> float:
 def score_cases(cases: list[dict], returned: dict[str, list[str]]) -> dict:
     pos = [c for c in cases if c.get("expected")]
     neg = [c for c in cases if not c.get("expected")]
-    hit1 = hit2 = zero_hit = 0
+    hit1 = hit2 = zero_hit = correct_decisions = 0
     rr_sum = 0.0
     returned_total = tp_total = 0
     misses: list[str] = []
@@ -211,6 +214,7 @@ def score_cases(cases: list[dict], returned: dict[str, list[str]]) -> dict:
             tp_total += tp
             if got and got[0] in exp:
                 hit1 += 1
+                correct_decisions += 1
             if any(x in exp for x in got[:2]):
                 hit2 += 1
             rank = next((i + 1 for i, x in enumerate(got) if x in exp), 0)
@@ -224,18 +228,26 @@ def score_cases(cases: list[dict], returned: dict[str, list[str]]) -> dict:
         else:
             if got:
                 false_positives.append(c["id"])
+            else:
+                correct_decisions += 1
     n_pos = len(pos)
     n_neg = len(neg)
+    n_all = n_pos + n_neg
+    prec = (tp_total / returned_total) if returned_total else 0.0
+    rec = (hit2 / n_pos) if n_pos else 0.0
+    f1 = (2 * prec * rec / (prec + rec)) if (prec + rec) > 0 else 0.0
     return {
         "positives": n_pos,
         "negatives": n_neg,
         "hit@1": _round(hit1 / n_pos) if n_pos else 0.0,
         "hit@2": _round(hit2 / n_pos) if n_pos else 0.0,
         "mrr": _round(rr_sum / n_pos) if n_pos else 0.0,
-        "precision": _round(tp_total / returned_total) if returned_total else 1.0,
+        "injected_precision": _round(prec),
+        "decision_accuracy": _round(correct_decisions / n_all) if n_all else 0.0,
+        "f1": _round(f1),
         "zero_hit_rate": _round(zero_hit / n_pos) if n_pos else 0.0,
         "neg_fp_rate": _round(len(false_positives) / n_neg) if n_neg else 0.0,
-        "injection_rate": _round((n_pos - zero_hit + len(false_positives)) / max(1, n_pos + n_neg)),
+        "injection_rate": _round((n_pos - zero_hit + len(false_positives)) / max(1, n_all)),
         "returned": returned_total,
         "misses": misses,
         "false_positives": false_positives,
@@ -283,8 +295,8 @@ def format_summary(report: dict, label: str = "") -> str:
             continue
         lines.append(
             f"{name:7s} n={m['positives']}+{m['negatives']}  hit@1={m['hit@1']:.3f}  hit@2={m['hit@2']:.3f}  "
-            f"MRR={m['mrr']:.3f}  prec={m['precision']:.3f}  zero_hit={m['zero_hit_rate']:.3f}  "
-            f"neg_fp={m['neg_fp_rate']:.3f}"
+            f"MRR={m['mrr']:.3f}  prec_inj={m['injected_precision']:.3f}  dec_acc={m['decision_accuracy']:.3f}  "
+            f"F1={m['f1']:.3f}  zero_hit={m['zero_hit_rate']:.3f}  neg_fp={m['neg_fp_rate']:.3f}"
         )
     a = report["all"]
     if a["false_positives"]:

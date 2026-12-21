@@ -33,7 +33,9 @@ def test_public_benchmark_meets_baseline():
         assert got["hit@1"] >= base["hit@1"] - TOL, f"{lane} hit@1 regressed: {got} vs {base}"
         assert got["hit@2"] >= base["hit@2"] - TOL, f"{lane} hit@2 regressed: {got} vs {base}"
         assert got["mrr"] >= base["mrr"] - TOL, f"{lane} mrr regressed: {got} vs {base}"
-        assert got["precision"] >= base["precision"] - TOL, f"{lane} precision regressed: {got} vs {base}"
+        assert got["injected_precision"] >= base["injected_precision"] - TOL, f"{lane} injected_precision regressed: {got} vs {base}"
+        assert got["decision_accuracy"] >= base["decision_accuracy"] - TOL, f"{lane} decision_accuracy regressed: {got} vs {base}"
+        assert got["f1"] >= base["f1"] - TOL, f"{lane} f1 regressed: {got} vs {base}"
         assert got["zero_hit_rate"] <= base["zero_hit_rate"] + NEG_TOL, f"{lane} zero_hit regressed: {got} vs {base}"
         assert got["neg_fp_rate"] <= base["neg_fp_rate"] + NEG_TOL, f"{lane} neg_fp regressed: {got} vs {base}"
 

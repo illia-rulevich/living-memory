@@ -14,7 +14,11 @@ The benchmark is precision-first, because injecting a wrong note costs context a
 agent, while silence is often correct:
 
 - `hit@1`, `hit@2`, `MRR` — ranking quality on positive cases (expected notes non-empty)
-- `precision` — micro precision over every note returned across all cases
+- `injected_precision` — micro precision over the notes actually returned; **silence is not counted**,
+  so a system that abstains often can score high here — always read it with the two metrics below
+- `decision_accuracy` — share of cases where the whole decision is right: positive → top-1 note in
+  `expected`, negative → nothing returned
+- `F1` — harmonic mean of `injected_precision` and positive-case recall (`hit@2`)
 - `zero_hit_rate` — positive cases where nothing relevant was returned (false silence)
 - `neg_fp_rate` — negative cases (`expected: []`) where anything was returned (false positive)
 
@@ -67,11 +71,12 @@ and metrics stay the same.
 
 ## Baseline (2026-12-21, plugin adapter, lexical only)
 
-| lane | positives | negatives | hit@1 | hit@2 | MRR | precision | zero_hit | neg_fp |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| prompt | 73 | 32 | 0.466 | 0.479 | 0.473 | 0.750 | 0.520 | 0.094 |
-| path | 13 | 5 | 1.000 | 1.000 | 1.000 | 1.000 | 0.000 | 0.000 |
-| failure | 5 | 5 | 1.000 | 1.000 | 1.000 | 0.833 | 0.000 | 0.200 |
+| lane | pos/neg | hit@1 | hit@2 | MRR | prec_inj | dec_acc | F1 | zero_hit | neg_fp |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| prompt | 73/32 | 0.466 | 0.479 | 0.473 | 0.750 | 0.600 | 0.585 | 0.520 | 0.094 |
+| path | 13/5 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0.000 | 0.000 |
+| failure | 5/5 | 1.000 | 1.000 | 1.000 | 0.833 | 0.900 | 0.909 | 0.000 | 0.200 |
+| all | 91/42 | 0.571 | 0.582 | 0.577 | 0.806 | 0.677 | 0.676 | 0.418 | 0.095 |
 
 ## Caveats
 
