@@ -54,6 +54,21 @@ local long-lived daemon (`embed_daemon.py`, 127.0.0.1, status file in the state 
 semantic prompt, and a hook falls back to direct in-process embedding if the daemon is unavailable.
 Set `recall_semantic_daemon: false` or `LIVING_MEMORY_EMBED_DAEMON=0` to disable it.
 
+## Code layout
+
+`scripts/memory_core.py` is the public facade imported by hooks, tools and tests; the implementation
+lives in `scripts/lm_core/`:
+
+- `config.py` — defaults, markers, file names, plugin paths
+- `store.py` — config context (`Ctx`), frontmatter, note files, `MEMORY.md` index, git commit
+- `recall.py` — BM25F index build/load, evidence gate, ranking, excerpts, recall formatting
+- `feedback.py` — recall feedback log, standing-feedback block, per-session recall state
+- `session.py` — transcript digest, recall-event parsing/judgements, session ledger, extractor spawn
+- `audit.py` — memory hygiene audit, `MEMORY.md` curation, extractor JSON parsing
+
+Dependencies go one way (`config` <- `store` <- `recall` <- `feedback` <- `session`, `audit` on top);
+hook scripts (`scripts/*.py`) stay thin entry points around the facade.
+
 ## Tests
 
 ```bash
