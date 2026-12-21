@@ -662,3 +662,15 @@ def test_recall_index_cache_is_json_and_round_trips(env):
     assert idx2["N"] == idx1["N"] and idx2["df"] == idx1["df"]
     res = mc._rank_index(idx2, "lora rank collapse", cfg, "memory")
     assert res and res[0]["item"]["slug"] == "lora-rank-collapse"
+
+
+def test_plugin_config_json_matches_default_config():
+    cfg = json.loads((mc.PLUGIN_DIR / "config.json").read_text(encoding="utf-8"))
+    assert cfg == mc.DEFAULT_CONFIG
+
+
+def test_redact_secrets_strips_pem_private_key():
+    pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAtest\n-----END RSA PRIVATE KEY-----"
+    out = mc.redact_secrets(f"before {pem} after")
+    assert "MIIEowIBAAKCAQEAtest" not in out
+    assert "[redacted-private-key]" in out and out.startswith("before ") and out.endswith(" after")

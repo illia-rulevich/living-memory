@@ -28,10 +28,13 @@ is to save the right things in the right place and in a form that can be found a
   promote good ones, delete rejected ones.
 - **Memory update proposals** (auto-extractor correcting an existing note): `memory/.candidates/memory-updates/<slug>.md`.
   Review and apply to the real note (or delete); the extractor never overwrites existing memories directly.
+- **Feedback candidates** (auto-extractor proposing a standing user rule): `memory/.candidates/feedback/<slug>.md`.
+  Standing rules reach SessionStart with "follow them", so auto-extracted feedback is never active until reviewed
+  and promoted to `memory/<slug>.md` (the main agent can still write feedback directly during a session).
 - **Config**: `config.json` in the plugin; per-project override `<project>/.claude/living-memory.json`.
   Env overrides: `LIVING_MEMORY_MODEL`, `LIVING_MEMORY_STATE_DIR`, `LIVING_MEMORY_GLOBAL_DIR`.
 - **State/cache**: `<project-state-dir>` (normally `~/.claude/projects/<project-slug>/.living-memory-state/`):
-  BM25F indices (`recall-index-mem-v2.pkl`, `recall-index-skills-v2.pkl`), `recall-triggers-v1.json`,
+  BM25F indices (`recall-index-mem-v2.json`, `recall-index-skills-v2.json`), `recall-triggers-v1.json`,
   per-session recall state, `recall-feedback.jsonl` (recall hits + `used|ignored|misleading` judgements
   logged at session end; consumed by `/living-memory:dream` and `scripts/recall_feedback_report.py`).
 

@@ -14,6 +14,7 @@ from recall_text import redact_secrets
 
 from .config import *
 from .store import *
+from .store import _acquire_index_lock
 from .recall import clip
 from .feedback import append_recall_feedback, recall_feedback_path
 
@@ -449,15 +450,24 @@ def mark_session_processed(ctx: Ctx, status: str, summary: str = "") -> None:
         st = Path(ctx.transcript_path).stat()
     except Exception:
         return
-    data = load_session_ledger(ctx)
-    data[str(Path(ctx.transcript_path).resolve())] = {
-        "processed_at": datetime.now().isoformat(timespec="seconds"),
-        "size": st.st_size,
-        "mtime": st.st_mtime,
-        "status": status,
-        "summary": summary[:500],
-    }
-    save_session_ledger(ctx, data)
+    lock_path = ctx.state_dir / "session-ledger.lock"
+    locked = _acquire_index_lock(lock_path)
+    try:
+        data = load_session_ledger(ctx)
+        data[str(Path(ctx.transcript_path).resolve())] = {
+            "processed_at": datetime.now().isoformat(timespec="seconds"),
+            "size": st.st_size,
+            "mtime": st.st_mtime,
+            "status": status,
+            "summary": summary[:500],
+        }
+        save_session_ledger(ctx, data)
+    finally:
+        if locked:
+            try:
+                lock_path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def is_session_processed(ctx: Ctx) -> bool:

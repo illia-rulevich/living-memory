@@ -22,7 +22,7 @@ DEFAULT_CONFIG = {
     "stop_pending_reminder": True,
     # prompt recall (BM25F + evidence gate)
     "recall_limit": 2,
-    "recall_max_chars": 1600,
+    "recall_max_chars": 1800,
     "recall_excerpt_chars": 350,
     "recall_min_score": 8.0,
     "recall_keep_ratio": 0.6,
@@ -70,15 +70,13 @@ DEFAULT_CONFIG = {
     "action_recall_session_chars": 6000,
     "action_recall_max_fuzzy_doc_bytes": 20000,
     # session start / feedback
-    "feedback_max_chars": 8000,
-    "session_start_max_chars": 9000,
-    "extract_context_max_chars": 9500,
+    "feedback_max_chars": 8500,
+    "session_start_max_chars": 9500,
 }
 
 RECALL_MARKER = "Relevant project memory recalled"
 ACTION_RECALL_MARKER = "Project memory related to this action"
 RECALL_FEEDBACK_FILENAME = "recall-feedback.jsonl"
-RECALL_INDEX_FILENAME = "recall-index-v2.pkl"
 RECALL_TRIGGERS_FILENAME = "recall-triggers-v1.json"
 RECALL_STATE_PREFIX = "recall-state-"
 RECALL_INDEX_VERSION = "bm25f-v7"

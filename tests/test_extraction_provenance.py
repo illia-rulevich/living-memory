@@ -44,12 +44,18 @@ def test_feedback_requires_quote_from_user_segment(env):
         },
     ]}
     res = reflect_bg.apply_extraction(_ctx(env), data, digest=digest)
-    assert res["memories_added"] == ["no-pytest", "normal-fact"]
+    assert res["memories_added"] == ["normal-fact"]
+    assert res["feedback_candidates"] == ["no-pytest"]
     rejected = " | ".join(res["rejected"])
     assert "feedback without user evidence: from-assistant" in rejected
     assert "feedback without user evidence: no-evidence" in rejected
     assert "feedback without user evidence: tiny-evidence" in rejected
-    assert (env.memory_dir / "no-pytest.md").exists()
+    # auto-extracted feedback is only a reviewable proposal, never a standing rule yet
+    assert not (env.memory_dir / "no-pytest.md").exists()
+    cand = env.memory_dir / ".candidates" / "feedback" / "no-pytest.md"
+    assert cand.exists()
+    text = cand.read_text(encoding="utf-8")
+    assert "feedback candidate extracted automatically" in text and "unittest" in text
     assert not (env.memory_dir / "from-assistant.md").exists()
 
 
