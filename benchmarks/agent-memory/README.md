@@ -57,7 +57,7 @@ inputs/outputs; they never inspect scoring internals, stopword lists, regexes or
 
 `--semantic` makes the plugin adapter mirror the prompt hook's optional semantic add-on
 (`search_memory` → if slots are free, `semantic_candidates` with `recall_semantic_max_add=1`,
-cosine >= 0.50; in-process embedding, no daemon). It needs a Python with `fastembed` installed and
+cosine >= `recall_semantic_min_cos` default 0.55; in-process embedding, no daemon). It needs a Python with `fastembed` installed and
 a cached/loadable model; run with `--write-baseline` to write `baseline-semantic.json` separately
 so the lexical CI baseline stays untouched.
 
@@ -88,13 +88,14 @@ With `--semantic` (fastembed multilingual MiniLM, prompt lane; path/failure unch
 
 | lane | hit@1 | hit@2 | MRR | prec_inj | dec_acc | F1 | zero_hit | neg_fp |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| prompt | 0.589 | 0.616 | 0.603 | 0.687 | 0.676 | 0.650 | 0.384 | 0.125 |
-| all | 0.670 | 0.692 | 0.681 | 0.744 | 0.737 | 0.717 | 0.308 | 0.119 |
+| prompt | 0.548 | 0.562 | 0.555 | 0.724 | 0.648 | 0.633 | 0.438 | 0.125 |
+| all | 0.637 | 0.648 | 0.643 | 0.779 | 0.714 | 0.708 | 0.352 | 0.119 |
 
-On the private blind OmO suites (2120 notes) the same trade-off is visible: helpful hit@1
-.305 → .510 (dec_acc .344 → .531, neg_fp 0 → .111), while strict direct hit@1 .220 → .339 and
-hit@2 .294 → .486, but neg_fp rises .118 → .333 (semantic additions recall a plausible note on a
-third of strict negatives). Semantic is a coverage tool, not a free precision win.
+On the private blind OmO suites (2120 notes) at 0.55: helpful hit@1 .305 → .430 (dec_acc .344 → .463,
+F1 .459 → .593, neg_fp 0), strict direct hit@1 .220 → .321, hit@2 .294 → .468, F1 .362 → .483,
+neg_fp .118 → .216. The cosine threshold sweep showed 0.50 maximizes raw hit but pushes direct
+neg_fp to .333; 0.55 is the balance (weighted toward precision). Semantic is a coverage tool, not a
+free precision win.
 
 ## Caveats
 

@@ -141,7 +141,7 @@ reports >200 lines, `/dream` rebuilds it with `memory_core.py reindex` (usage-ra
   stable as the corpus grows or shrinks; set false to use raw values. Optional semantic layer
   (`recall_semantic_mode: auto`, needs the optional `fastembed` package): when BM25 returned fewer
   than `recall_limit` notes, adds at most `recall_semantic_max_add` (1) memory whose multilingual
-  embedding cosine with the prompt is >= `recall_semantic_min_cos` (0.50) – catches paraphrases and
+  embedding cosine with the prompt is >= `recall_semantic_min_cos` (0.55) – catches paraphrases and
   Russian query <-> English note matches; vectors are cached in the state dir and refreshed
   incrementally (big cold rebuilds happen in a detached background process). Queries are embedded by
   a local long-lived daemon (`embed_daemon.py`, status in the state dir, idle exit after
