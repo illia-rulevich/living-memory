@@ -41,7 +41,7 @@ DEFAULT_CONFIG = {
     "recall_threshold_scale": True,
     "recall_semantic_mode": "auto",
     "recall_semantic_model": "Qwen/Qwen3-Embedding-0.6B-Q",
-    "recall_semantic_min_cos": 0.55,
+    "recall_semantic_min_cos": 0.52,
     "recall_semantic_max_add": 1,
     "recall_semantic_doc_chars": 900,
     "recall_semantic_sync_max_embed": 25,

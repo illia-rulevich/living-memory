@@ -50,7 +50,7 @@ Or per session: `claude --plugin-dir /path/to/living-memory`.
 Defaults in `config.json`; per-project overrides in `<project>/.claude/living-memory.json`.
 Recall IDF/score thresholds scale with corpus size (`recall_threshold_scale`, default on) so the
 defaults calibrated on ~80 notes behave consistently on smaller and larger memories.
-Optional semantic recall (`recall_semantic_mode: auto`, `recall_semantic_min_cos: 0.55`) activates when
+Optional semantic recall (`recall_semantic_mode: auto`, `recall_semantic_min_cos: 0.52`) activates when
 `pip install fastembed` is available in the Python that runs the hooks: a multilingual embedding model
 (default `Qwen/Qwen3-Embedding-0.6B-Q`, query instruction prefix applied automatically) adds/reorders
 a paraphrase/cross-lingual match when its cosine is above the threshold; otherwise the plugin

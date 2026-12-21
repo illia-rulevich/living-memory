@@ -101,7 +101,7 @@ class PluginAdapter:
 
     name = "plugin"
 
-    def __init__(self, semantic: bool = False):
+    def __init__(self, semantic: bool = False, semantic_model: str | None = None):
         self.semantic = bool(semantic)
         self.root = Path(tempfile.mkdtemp(prefix="lm-bench-"))
         self.project = self.root / "project"
@@ -120,6 +120,8 @@ class PluginAdapter:
             # benchmark is single-process: embed in-process, don't spawn the daemon
             os.environ["LIVING_MEMORY_EMBED_DAEMON"] = "0"
         self.cfg = mc.load_config(self.project)
+        if semantic_model:
+            self.cfg["recall_semantic_model"] = semantic_model
         self._limit = int(self.cfg.get("recall_limit", 2))
 
     def prepare(self, corpus: list[dict]) -> None:
@@ -286,9 +288,9 @@ def score_cases(cases: list[dict], returned: dict[str, list[str]]) -> dict:
 
 
 def run_benchmark(dataset_dir: Path = DATASET, adapter_name: str = "plugin",
-                  semantic: bool = False) -> dict:
+                  semantic: bool = False, semantic_model: str | None = None) -> dict:
     if adapter_name == "plugin":
-        adapter = PluginAdapter(semantic=semantic)
+        adapter = PluginAdapter(semantic=semantic, semantic_model=semantic_model)
     else:
         raise SystemExit(f"unknown adapter: {adapter_name}")
     try:
@@ -352,12 +354,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--semantic", action="store_true",
                     help="enable the optional semantic add-on (needs fastembed in the running python)")
+    ap.add_argument("--semantic-model", default=None,
+                    help="override recall_semantic_model for this run (e.g. a smaller cached model)")
     ap.add_argument("--label", default="")
     ap.add_argument("--write-baseline", action="store_true",
                     help="write measured metrics to <dataset>/baseline.json")
     args = ap.parse_args(argv)
     dataset_dir = Path(args.dataset).resolve()
-    report = run_benchmark(dataset_dir, args.adapter, semantic=args.semantic)
+    report = run_benchmark(dataset_dir, args.adapter, semantic=args.semantic,
+                           semantic_model=args.semantic_model)
     if args.write_baseline:
         baseline = {
             "version": 1,
