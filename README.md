@@ -84,6 +84,7 @@ LIVING_MEMORY_LIVE_E2E=1 python3 -m pytest tests/test_live_e2e.py -v   # real Cl
 python3 tools/memory_recall_eval.py --memory-dir <dir> --queries <jsonl>  # offline recall quality
 python3 tools/recall_retro.py --memory-dir <dir> [--transcripts <files/dirs/globs>]  # missed-recall audit over past sessions
 python3 tools/agent_e2e_eval.py [--only name1,name2] [--repeat N]      # LLM-in-the-loop behavioural e2e (real claude runs, costs tokens)
+python3 tools/agent_memory_bench.py [--json] [--write-baseline]        # public regression benchmark (benchmarks/agent-memory/)
 ```
 
 `recall_retro.py` replays prompt recall on past Claude Code / OmO transcripts, reads what the agent

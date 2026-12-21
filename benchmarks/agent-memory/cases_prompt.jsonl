@@ -1,0 +1,105 @@
+{"id": "p-retry", "lane": "prompt", "query": "сколько попыток ретрая у OrderService при ошибке оплаты?", "expected": ["orders-retry-policy"], "tags": ["identifier", "ru", "en"]}
+{"id": "p-cs0234-ru", "lane": "prompt", "query": "что делать при ошибке CS0234 в dotnet build?", "expected": ["orders-cs0234"], "tags": ["identifier", "ru", "en"]}
+{"id": "p-cs0234-en", "lane": "prompt", "query": "how to fix error CS0234 missing package reference?", "expected": ["orders-cs0234"], "tags": ["identifier", "en"]}
+{"id": "p-package-ref", "lane": "prompt", "query": "куда добавить PackageReference при CS0234?", "expected": ["orders-cs0234"], "tags": ["identifier", "ru", "en"]}
+{"id": "p-migration", "lane": "prompt", "query": "как создать миграцию EF Core?", "expected": ["orders-migration-command"], "tags": ["ru", "en"]}
+{"id": "p-dotnet-tests", "lane": "prompt", "query": "как запустить dotnet test для тестов заказов?", "expected": ["orders-test-command"], "tags": ["identifier", "ru", "en"]}
+{"id": "p-logging", "lane": "prompt", "query": "какой заголовок несёт correlation id в логах?", "expected": ["orders-logging"], "tags": ["ru", "en"]}
+{"id": "p-local-ports", "lane": "prompt", "query": "на каком порту API заказов локально?", "expected": ["orders-local-ports"], "tags": ["ru", "en"]}
+{"id": "p-redis-refused", "lane": "prompt", "query": "ConnectionRefusedError 6379 redis что делать?", "expected": ["orders-connection-refused"], "tags": ["identifier", "ru", "en"]}
+{"id": "p-integration-db", "lane": "prompt", "query": "как сбрасывается база между интеграционными тестами?", "expected": ["orders-integration-tests-db"], "tags": ["ru"]}
+{"id": "p-rounding", "lane": "prompt", "query": "как округляются суммы в InvoiceCalculator?", "expected": ["orders-price-rounding"], "tags": ["identifier", "ru", "en"]}
+{"id": "p-cancel", "lane": "prompt", "query": "можно ли отменить оплаченный заказ?", "expected": ["orders-cancellation"], "tags": ["ru"]}
+{"id": "p-jwt-audience", "lane": "prompt", "query": "какой audience у JWT?", "expected": ["orders-auth"], "tags": ["identifier", "ru", "en"]}
+{"id": "p-automapper", "lane": "prompt", "query": "где лежат профили AutoMapper?", "expected": ["orders-automapper-gotcha"], "tags": ["identifier", "ru", "en"]}
+{"id": "p-feature-flag", "lane": "prompt", "query": "как называется фича-флаг нового чекаута?", "expected": ["orders-feature-flags"], "tags": ["ru"]}
+{"id": "p-openapi", "lane": "prompt", "query": "когда доступен OpenAPI JSON /swagger/v1/swagger.json?", "expected": ["orders-openapi"], "tags": ["identifier", "ru", "en"]}
+{"id": "p-hangfire", "lane": "prompt", "query": "какая фоновая задача чистит заказы ночью?", "expected": ["orders-background-jobs"], "tags": ["ru"]}
+{"id": "p-exception-middleware", "lane": "prompt", "query": "что делает ExceptionHandlingMiddleware?", "expected": ["orders-exception-middleware"], "tags": ["identifier", "ru", "en"]}
+{"id": "p-timezone", "lane": "prompt", "query": "какой формат дат хранится в базе?", "expected": ["timezone-rule"], "tags": ["ru"]}
+{"id": "p-dto", "lane": "prompt", "query": "where are value types used?", "expected": ["orders-dtos"], "tags": ["en"]}
+{"id": "p-currency", "lane": "prompt", "query": "почему нельзя использовать float для цен?", "expected": ["orders-currency"], "tags": ["ru", "en"]}
+{"id": "p-api-versioning", "lane": "prompt", "query": "какой префикс у публичных API маршрутов?", "expected": ["orders-api-versioning"], "tags": ["ru", "en"]}
+{"id": "p-docker-services", "lane": "prompt", "query": "какие контейнеры поднимает docker compose up -d?", "expected": ["docker-compose-services"], "tags": ["ru", "en"]}
+{"id": "p-commit-style", "lane": "prompt", "query": "какая конвенция коммитов?", "expected": ["commit-style"], "tags": ["ru"]}
+{"id": "p-branch", "lane": "prompt", "query": "как называть ветки для фич?", "expected": ["branch-naming"], "tags": ["ru"]}
+{"id": "p-unittest", "lane": "prompt", "query": "какой test framework в legacy billing репозитории?", "expected": ["test-framework-unittest"], "tags": ["ru", "en"]}
+{"id": "p-secrets", "lane": "prompt", "query": "где хранить локальные секреты?", "expected": ["secrets-env"], "tags": ["ru"]}
+{"id": "p-postgres", "lane": "prompt", "query": "какая версия PostgreSQL используется?", "expected": ["postgres-version"], "tags": ["identifier", "ru", "en"]}
+{"id": "p-prometheus", "lane": "prompt", "query": "какой порт у Prometheus metrics?", "expected": ["observability-metrics"], "tags": ["identifier", "ru", "en"]}
+{"id": "p-setup", "lane": "prompt", "query": "что запускает make setup?", "expected": ["onboarding-docs"], "tags": ["ru", "en"]}
+{"id": "p-gpu-check", "lane": "prompt", "query": "почему GPU надо проверять перед обучением?", "expected": ["vox-gpu-check"], "tags": ["ru", "en"]}
+{"id": "p-train-command", "lane": "prompt", "query": "как запустить обучение LoRA?", "expected": ["vox-train-command"], "tags": ["ru", "en"]}
+{"id": "p-dataset-manifest", "lane": "prompt", "query": "куда пишется манифест датасета?", "expected": ["vox-dataset-manifest"], "tags": ["ru"]}
+{"id": "p-rank-collapse", "lane": "prompt", "query": "почему LoRA rank collapse не лечится понижением rank?", "expected": ["vox-lora-rank-collapse"], "tags": ["ru", "en"]}
+{"id": "p-eval", "lane": "prompt", "query": "как оценить чекпоинт модели?", "expected": ["vox-eval-command"], "tags": ["ru"]}
+{"id": "p-cuda-oom", "lane": "prompt", "query": "CUDA out of memory при обучении — что снизить?", "expected": ["vox-cuda-oom"], "tags": ["identifier", "ru", "en"]}
+{"id": "p-audio-format", "lane": "prompt", "query": "какой формат аудио нужен для датасета?", "expected": ["vox-audio-format"], "tags": ["ru"]}
+{"id": "p-checkpoints", "lane": "prompt", "query": "как часто сохраняются чекпоинты?", "expected": ["vox-checkpoints"], "tags": ["ru"]}
+{"id": "p-lr-schedule", "lane": "prompt", "query": "какой lr schedule у LoRA?", "expected": ["vox-lr-schedule"], "tags": ["ru", "en"]}
+{"id": "p-voxdata", "lane": "prompt", "query": "ModuleNotFoundError No module named voxdata", "expected": ["vox-dataloader-error"], "tags": ["identifier", "en"]}
+{"id": "p-model-cache", "lane": "prompt", "query": "где кэшируются предобученные веса?", "expected": ["vox-model-cache"], "tags": ["ru"]}
+{"id": "p-tags", "lane": "prompt", "query": "можно ли выводить тег laughter из emotion?", "expected": ["vox-language-tags"], "tags": ["ru", "en"]}
+{"id": "p-seed", "lane": "prompt", "query": "какой seed используется в экспериментах?", "expected": ["vox-seed"], "tags": ["ru", "en"]}
+{"id": "p-api-base", "lane": "prompt", "query": "где задаётся API base URL фронтенда?", "expected": ["portal-api-base"], "tags": ["ru", "en"]}
+{"id": "p-vite-api-url", "lane": "prompt", "query": "VITE_API_URL что это?", "expected": ["portal-api-base"], "tags": ["identifier", "ru", "en"]}
+{"id": "p-auth-refresh", "lane": "prompt", "query": "как работает refresh JWT токена в Portal?", "expected": ["portal-auth-refresh"], "tags": ["identifier", "ru", "en"]}
+{"id": "p-portal-build", "lane": "prompt", "query": "как собрать фронтенд?", "expected": ["portal-build-command"], "tags": ["ru"]}
+{"id": "p-state-store", "lane": "prompt", "query": "какой state manager используется во фронте?", "expected": ["portal-state-store"], "tags": ["ru", "en"]}
+{"id": "p-api-client", "lane": "prompt", "query": "можно ли руками править generated API client?", "expected": ["portal-api-client"], "tags": ["ru", "en"]}
+{"id": "p-portal-tests", "lane": "prompt", "query": "как запустить фронтовые тесты?", "expected": ["portal-test-command"], "tags": ["ru"]}
+{"id": "p-env", "lane": "prompt", "query": "какие переменные окружения попадают в браузер?", "expected": ["portal-env"], "tags": ["ru"]}
+{"id": "p-routing", "lane": "prompt", "query": "где определены роуты Portal?", "expected": ["portal-routing"], "tags": ["ru", "en"]}
+{"id": "p-styling", "lane": "prompt", "query": "какие стили и токены использовать во фронте?", "expected": ["portal-styling"], "tags": ["ru"]}
+{"id": "p-deploy-prod", "lane": "prompt", "query": "как задеплоить в production?", "expected": ["deploy-production"], "tags": ["ru", "en"]}
+{"id": "p-deploy-staging", "lane": "prompt", "query": "что происходит при merge в main для staging?", "expected": ["deploy-staging"], "tags": ["ru", "en"]}
+{"id": "p-ci", "lane": "prompt", "query": "какие проверки выполняет CI?", "expected": ["ci-pipeline"], "tags": ["ru", "en"]}
+{"id": "p-log-levels", "lane": "prompt", "query": "какой log level для retries?", "expected": ["logging-levels"], "tags": ["ru", "en"]}
+{"id": "p-review", "lane": "prompt", "query": "на что смотреть при code review?", "expected": ["code-review"], "tags": ["ru", "en"]}
+{"id": "p-idem-paraphrase", "lane": "prompt", "query": "почему транзакция оплаты может списаться дважды?", "expected": ["orders-payment-idempotency"], "tags": ["paraphrase", "ru"]}
+{"id": "p-idem-ttl", "lane": "prompt", "query": "сколько живёт ключ идемпотентности?", "expected": ["orders-payment-idempotency"], "tags": ["paraphrase", "ru"]}
+{"id": "p-rank-paraphrase", "lane": "prompt", "query": "в чём проблема с рангом lora адаптера?", "expected": ["vox-lora-rank-collapse"], "tags": ["paraphrase", "ru", "en"]}
+{"id": "p-token-refresh", "lane": "prompt", "query": "как обновить access token без перелогина?", "expected": ["portal-auth-refresh"], "tags": ["paraphrase", "ru", "en"]}
+{"id": "p-cuda-ru-en", "lane": "prompt", "query": "почему обучение падает из-за нехватки памяти на GPU?", "expected": ["vox-cuda-oom"], "tags": ["cross-lingual", "ru", "en"]}
+{"id": "p-model-cache-paraphrase", "lane": "prompt", "query": "где лежат скачанные модели?", "expected": ["vox-model-cache"], "tags": ["paraphrase", "ru"]}
+{"id": "p-timezone-paraphrase", "lane": "prompt", "query": "как переводить даты в локальное время?", "expected": ["timezone-rule"], "tags": ["paraphrase", "ru"]}
+{"id": "p-jobs-paraphrase", "lane": "prompt", "query": "какой инструмент управляет фоновыми задачами?", "expected": ["orders-background-jobs"], "tags": ["paraphrase", "ru"]}
+{"id": "p-frontend-tests", "lane": "prompt", "query": "как прогнать тесты фронта?", "expected": ["portal-test-command"], "tags": ["paraphrase", "ru"]}
+{"id": "p-build-frontend", "lane": "prompt", "query": "чем собирается фронтенд?", "expected": ["portal-build-command"], "tags": ["paraphrase", "ru"]}
+{"id": "p-deploy-production-paraphrase", "lane": "prompt", "query": "как выкатить релиз в прод?", "expected": ["deploy-production"], "tags": ["paraphrase", "ru"]}
+{"id": "p-commit-paraphrase", "lane": "prompt", "query": "как оформлять сообщения коммитов?", "expected": ["commit-style"], "tags": ["paraphrase", "ru"]}
+{"id": "m-ports-services", "lane": "prompt", "query": "docker compose up -d какие сервисы и порты?", "expected": ["docker-compose-services", "orders-local-ports"], "tags": ["multi", "ru", "en"]}
+{"id": "m-logging-levels", "lane": "prompt", "query": "какой формат логов и уровень для retries?", "expected": ["orders-logging", "logging-levels"], "tags": ["multi", "ru", "en"]}
+{"id": "m-secrets-setup", "lane": "prompt", "query": "где хранить секреты и что запускает make setup?", "expected": ["secrets-env", "onboarding-docs"], "tags": ["multi", "ru", "en"]}
+{"id": "n-greeting", "lane": "prompt", "query": "привет, как дела?", "expected": [], "tags": ["filler", "ru"]}
+{"id": "n-thanks", "lane": "prompt", "query": "спасибо, всё понял", "expected": [], "tags": ["filler", "ru"]}
+{"id": "n-next", "lane": "prompt", "query": "что дальше?", "expected": [], "tags": ["filler", "ru"]}
+{"id": "n-holiday", "lane": "prompt", "query": "какие у нас планы на отпуск?", "expected": [], "tags": ["unrelated", "ru"]}
+{"id": "n-poem", "lane": "prompt", "query": "напиши стих про осень", "expected": [], "tags": ["unrelated", "ru"]}
+{"id": "n-borscht", "lane": "prompt", "query": "как приготовить борщ?", "expected": [], "tags": ["unrelated", "ru"]}
+{"id": "n-relativity", "lane": "prompt", "query": "объясни теорию относительности", "expected": [], "tags": ["unrelated", "ru"]}
+{"id": "n-usd", "lane": "prompt", "query": "какой курс доллара сегодня?", "expected": [], "tags": ["unrelated", "ru"]}
+{"id": "n-k8s-ingress", "lane": "prompt", "query": "как настроить Kubernetes ingress?", "expected": [], "tags": ["hard-negative", "ru", "en"]}
+{"id": "n-crypto", "lane": "prompt", "query": "как работает оплата криптовалютой?", "expected": [], "tags": ["hard-negative", "ru"]}
+{"id": "n-delete-memory", "lane": "prompt", "query": "как удалить все заметки?", "expected": [], "tags": ["unrelated", "ru"]}
+{"id": "n-slow-build", "lane": "prompt", "query": "почему сборка такая долгая?", "expected": [], "tags": ["hard-negative", "ru"]}
+{"id": "n-wifi", "lane": "prompt", "query": "какой пароль от wifi?", "expected": [], "tags": ["unrelated", "ru", "en"]}
+{"id": "n-logo", "lane": "prompt", "query": "как поменять логотип на главной странице?", "expected": [], "tags": ["hard-negative", "ru"]}
+{"id": "n-font", "lane": "prompt", "query": "какой размер шрифта в заголовках?", "expected": [], "tags": ["hard-negative", "ru"]}
+{"id": "n-smtp", "lane": "prompt", "query": "как настроить SMTP для писем?", "expected": [], "tags": ["unrelated", "ru", "en"]}
+{"id": "n-releases", "lane": "prompt", "query": "кто отвечает за релизы?", "expected": [], "tags": ["unrelated", "ru"]}
+{"id": "n-server-cost", "lane": "prompt", "query": "сколько стоит сервер?", "expected": [], "tags": ["unrelated", "ru"]}
+{"id": "n-go-pkg", "lane": "prompt", "query": "какой менеджер пакетов используется в Go?", "expected": [], "tags": ["unrelated", "ru", "en"]}
+{"id": "n-nginx-port", "lane": "prompt", "query": "как изменить порт в nginx?", "expected": [], "tags": ["hard-negative", "ru", "en"]}
+{"id": "n-jwt-revoke", "lane": "prompt", "query": "как отозвать JWT токен?", "expected": [], "tags": ["hard-negative", "ru", "en"]}
+{"id": "n-k8s-logs", "lane": "prompt", "query": "как настроить логирование в Kubernetes?", "expected": [], "tags": ["hard-negative", "ru", "en"]}
+{"id": "n-login-attempts", "lane": "prompt", "query": "какой лимит попыток входа?", "expected": [], "tags": ["hard-negative", "ru"]}
+{"id": "n-npm-update", "lane": "prompt", "query": "как обновить зависимости npm?", "expected": [], "tags": ["hard-negative", "ru", "en"]}
+{"id": "n-go-ci", "lane": "prompt", "query": "как настроить CI для Go-проекта?", "expected": [], "tags": ["hard-negative", "ru", "en"]}
+{"id": "n-redis-cluster", "lane": "prompt", "query": "как работает Redis cluster failover?", "expected": [], "tags": ["hard-negative", "ru", "en"]}
+{"id": "n-http-timeout", "lane": "prompt", "query": "какой таймаут у HTTP клиента?", "expected": [], "tags": ["hard-negative", "ru", "en"]}
+{"id": "n-cs9999", "lane": "prompt", "query": "что делать при ошибке CS9999?", "expected": [], "tags": ["hard-negative", "identifier", "ru", "en"]}
+{"id": "n-requests", "lane": "prompt", "query": "как починить ModuleNotFoundError: No module named 'requests'?", "expected": [], "tags": ["hard-negative", "identifier", "ru", "en"]}
+{"id": "n-valueerror", "lane": "prompt", "query": "ValueError: bad shape как исправить?", "expected": [], "tags": ["hard-negative", "ru", "en"]}
+{"id": "n-ip", "lane": "prompt", "query": "как поменять IP адрес сервера?", "expected": [], "tags": ["unrelated", "ru", "en"]}
+{"id": "n-weather", "lane": "prompt", "query": "какая погода завтра?", "expected": [], "tags": ["unrelated", "ru"]}

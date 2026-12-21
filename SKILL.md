@@ -123,6 +123,9 @@ reports >200 lines, `/dream` rebuilds it with `memory_core.py reindex` (usage-ra
 - `/living-memory:search-sessions <query>` — search past Claude Code and OmO session transcripts.
 - `python3 scripts/memory_core.py doctor [--json]` — health report: paths, config drift, feature
   availability, injection/feedback/session counters, recent hook errors (`events.jsonl`).
+- `python3 tools/agent_memory_bench.py` — public recall regression benchmark (prompt/path/failure
+  lanes, precision-first metrics). Validate threshold/ranking changes against it and the private
+  real-session corpus; do not edit benchmark cases to fit the implementation.
 
 ## Automation
 

@@ -1,0 +1,28 @@
+{"id": "ap-order-service", "lane": "path", "tool": "Read", "file": "src/Orders/OrderService.cs", "expected": ["orders-retry-policy"], "tags": ["specific-glob"]}
+{"id": "ap-order-repo", "lane": "path", "tool": "Read", "file": "src/Orders/OrderRepository.cs", "expected": ["orders-db-context"], "tags": ["broad-glob"]}
+{"id": "ap-app-csproj", "lane": "path", "tool": "Write", "file": "src/App.csproj", "expected": ["orders-cs0234"]}
+{"id": "ap-invoice", "lane": "path", "tool": "Edit", "file": "src/Billing/InvoiceCalculator.cs", "expected": ["orders-price-rounding"]}
+{"id": "ap-checkout", "lane": "path", "tool": "Read", "file": "src/Checkout/CheckoutController.cs", "expected": ["orders-feature-flags"]}
+{"id": "ap-mapping", "lane": "path", "tool": "Read", "file": "src/Application/Mapping/OrderProfile.cs", "expected": ["orders-automapper-gotcha"]}
+{"id": "ap-api-client", "lane": "path", "tool": "Read", "file": "web/src/api/client.ts", "expected": ["portal-api-client"]}
+{"id": "ap-manifest", "lane": "path", "tool": "Read", "file": "scripts/build_manifest.py", "expected": ["vox-dataset-manifest"]}
+{"id": "ap-train", "lane": "path", "tool": "Read", "file": "scripts/train.py", "expected": ["vox-train-command"]}
+{"id": "ap-eval", "lane": "path", "tool": "Read", "file": "scripts/eval.py", "expected": ["vox-eval-command"]}
+{"id": "ap-job", "lane": "path", "tool": "Read", "file": "src/Jobs/CleanupExpiredOrdersJob.cs", "expected": ["orders-background-jobs"]}
+{"id": "ap-middleware", "lane": "path", "tool": "Read", "file": "src/Api/Middleware/ExceptionHandlingMiddleware.cs", "expected": ["orders-exception-middleware"]}
+{"id": "ap-contracts", "lane": "path", "tool": "Read", "file": "src/Contracts/CreateOrderRequest.cs", "expected": ["orders-dtos"]}
+{"id": "ap-readme", "lane": "path", "tool": "Read", "file": "README.md", "expected": [], "tags": ["excluded-docs"]}
+{"id": "ap-docs", "lane": "path", "tool": "Edit", "file": "docs/architecture.md", "expected": [], "tags": ["excluded-docs"]}
+{"id": "ap-node-modules", "lane": "path", "tool": "Read", "file": "node_modules/react/index.js", "expected": [], "tags": ["excluded-dir"]}
+{"id": "ap-uncovered", "lane": "path", "tool": "Read", "file": "src/Unrelated/WeatherWidget.cs", "expected": [], "tags": ["no-trigger"]}
+{"id": "ap-bin", "lane": "path", "tool": "Read", "file": "bin/Debug/Orders.dll", "expected": [], "tags": ["excluded-dir"]}
+{"id": "af-cs0234", "lane": "failure", "command": "dotnet build src/App.csproj", "tool_response": {"stdout": "Build FAILED.", "stderr": "src/Controllers/OrderController.cs(12,9): error CS0234: The type or namespace name 'Foo' does not exist in the namespace 'Bar' [src/App.csproj]"}, "is_error": true, "expected": ["orders-cs0234"], "tags": ["compiler"]}
+{"id": "af-cuda-oom", "lane": "failure", "command": "python scripts/train.py --config configs/lora.yaml", "tool_response": "Exit code 1\nTraceback (most recent call last):\n  File \"scripts/train.py\", line 42, in <module>\n    run_training()\nRuntimeError: CUDA out of memory. Tried to allocate 2.00 GiB\n", "is_error": true, "expected": ["vox-cuda-oom"], "tags": ["python-traceback"]}
+{"id": "af-voxdata", "lane": "failure", "command": "python scripts/train.py --config configs/lora.yaml", "tool_response": "Exit code 1\nTraceback (most recent call last):\n  File \"scripts/train.py\", line 5, in <module>\n    import voxdata\nModuleNotFoundError: No module named 'voxdata'\n", "is_error": true, "expected": ["vox-dataloader-error"], "tags": ["python-traceback"]}
+{"id": "af-voxdata-tail", "lane": "failure", "command": "python scripts/train.py 2>&1 | tail -20", "tool_response": "Exit code 1\nTraceback (most recent call last):\n  File \"scripts/train.py\", line 5, in <module>\n    import voxdata\n  File \"scripts/voxdata/__init__.py\", line 1, in <module>\nModuleNotFoundError: No module named 'voxdata'\n", "is_error": true, "expected": ["vox-dataloader-error"], "tags": ["piped-tail"]}
+{"id": "af-redis-refused", "lane": "failure", "command": "python -m pytest tests/test_cache.py", "tool_response": "Exit code 1\nTraceback (most recent call last):\n  File \"tests/test_cache.py\", line 14, in test_cache\n    client.ping()\nConnectionRefusedError: [Errno 111] Connection refused\n", "is_error": true, "expected": ["orders-connection-refused"], "tags": ["python-traceback"]}
+{"id": "af-success-stdout-error", "lane": "failure", "command": "echo ok", "tool_response": {"stdout": "INFO ok\nERROR: something printed by a test fixture\n", "stderr": "", "exit_code": 0}, "is_error": false, "expected": [], "tags": ["success-stdout"]}
+{"id": "af-harness-denial", "lane": "failure", "command": "rm -rf build/", "tool_response": "Permission for this action was denied by the auto mode classifier.\nExit code 1", "is_error": true, "expected": [], "tags": ["harness-denial"]}
+{"id": "af-valueerror", "lane": "failure", "command": "python scripts/other.py", "tool_response": "Exit code 1\nTraceback (most recent call last):\n  File \"scripts/other.py\", line 1, in <module>\nValueError: bad shape\n", "is_error": true, "expected": [], "tags": ["hard-negative"]}
+{"id": "af-requests", "lane": "failure", "command": "python -c \"import requests\"", "tool_response": "Exit code 1\nTraceback (most recent call last):\n  File \"<string>\", line 1, in <module>\nModuleNotFoundError: No module named 'requests'\n", "is_error": true, "expected": [], "tags": ["hard-negative"]}
+{"id": "af-curl-refused", "lane": "failure", "command": "curl -s http://localhost:5080/health", "tool_response": "curl: (7) Failed to connect to localhost port 5080 after 0 ms: Connection refused\nExit code 7", "is_error": true, "expected": [], "tags": ["hard-negative"]}
