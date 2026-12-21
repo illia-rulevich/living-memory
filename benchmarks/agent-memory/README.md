@@ -53,7 +53,13 @@ inputs/outputs; they never inspect scoring internals, stopword lists, regexes or
 
 ## Runner / adapters
 
-`python3 tools/agent_memory_bench.py [--json] [--label NAME]`
+`python3 tools/agent_memory_bench.py [--json] [--label NAME] [--semantic]`
+
+`--semantic` makes the plugin adapter mirror the prompt hook's optional semantic add-on
+(`search_memory` → if slots are free, `semantic_candidates` with `recall_semantic_max_add=1`,
+cosine >= 0.50; in-process embedding, no daemon). It needs a Python with `fastembed` installed and
+a cached/loadable model; run with `--write-baseline` to write `baseline-semantic.json` separately
+so the lexical CI baseline stays untouched.
 
 An adapter implements three methods:
 
@@ -69,7 +75,7 @@ isolated temp project with default config and an empty global-memory directory. 
 can be compared by writing an adapter (e.g. a plain BM25/embedding baseline or Mem0) — the dataset
 and metrics stay the same.
 
-## Baseline (2026-12-21, plugin adapter, lexical only)
+## Baselines (2026-12-21, plugin adapter)
 
 | lane | pos/neg | hit@1 | hit@2 | MRR | prec_inj | dec_acc | F1 | zero_hit | neg_fp |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -77,6 +83,18 @@ and metrics stay the same.
 | path | 13/5 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0.000 | 0.000 |
 | failure | 5/5 | 1.000 | 1.000 | 1.000 | 0.833 | 0.900 | 0.909 | 0.000 | 0.200 |
 | all | 91/42 | 0.571 | 0.582 | 0.577 | 0.806 | 0.677 | 0.676 | 0.418 | 0.095 |
+
+With `--semantic` (fastembed multilingual MiniLM, prompt lane; path/failure unchanged):
+
+| lane | hit@1 | hit@2 | MRR | prec_inj | dec_acc | F1 | zero_hit | neg_fp |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| prompt | 0.589 | 0.616 | 0.603 | 0.687 | 0.676 | 0.650 | 0.384 | 0.125 |
+| all | 0.670 | 0.692 | 0.681 | 0.744 | 0.737 | 0.717 | 0.308 | 0.119 |
+
+On the private blind OmO suites (2120 notes) the same trade-off is visible: helpful hit@1
+.305 → .510 (dec_acc .344 → .531, neg_fp 0 → .111), while strict direct hit@1 .220 → .339 and
+hit@2 .294 → .486, but neg_fp rises .118 → .333 (semantic additions recall a plausible note on a
+third of strict negatives). Semantic is a coverage tool, not a free precision win.
 
 ## Caveats
 

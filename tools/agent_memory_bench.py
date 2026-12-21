@@ -23,6 +23,7 @@ and false-positive rate on cases with expected == [].
 Usage:
   python3 tools/agent_memory_bench.py [--json] [--label NAME]
   python3 tools/agent_memory_bench.py --write-baseline
+  python3 tools/agent_memory_bench.py --semantic [--write-baseline]   # needs fastembed
 """
 from __future__ import annotations
 
@@ -100,7 +101,8 @@ class PluginAdapter:
 
     name = "plugin"
 
-    def __init__(self):
+    def __init__(self, semantic: bool = False):
+        self.semantic = bool(semantic)
         self.root = Path(tempfile.mkdtemp(prefix="lm-bench-"))
         self.project = self.root / "project"
         (self.project / ".claude").mkdir(parents=True)
@@ -113,6 +115,10 @@ class PluginAdapter:
         self.global_dir.mkdir(parents=True)
         self._old_global = os.environ.get("LIVING_MEMORY_GLOBAL_DIR")
         os.environ["LIVING_MEMORY_GLOBAL_DIR"] = str(self.global_dir)
+        self._old_daemon = os.environ.get("LIVING_MEMORY_EMBED_DAEMON")
+        if self.semantic:
+            # benchmark is single-process: embed in-process, don't spawn the daemon
+            os.environ["LIVING_MEMORY_EMBED_DAEMON"] = "0"
         self.cfg = mc.load_config(self.project)
         self._limit = int(self.cfg.get("recall_limit", 2))
 
@@ -120,15 +126,40 @@ class PluginAdapter:
         (self.memory_dir / "MEMORY.md").write_text("# Memory Index\n\n", encoding="utf-8")
         for rec in corpus:
             (self.memory_dir / f"{rec['id']}.md").write_text(serialize_note(rec), encoding="utf-8")
+        if self.semantic:
+            import semantic_recall as sr
+            if sr.semantic_enabled(self.cfg):
+                # cold vector build synchronously so the first query is not lexical-only
+                for _ in range(2):
+                    if not sr._build_vectors(self.memory_dir, self.cfg, self.state_dir):
+                        break
 
     def recall_prompt(self, query: str) -> list[str]:
-        entries = mc.search_memory(query, self.memory_dir, limit=self._limit,
+        entries = mc.search_memory(query, self.memory_dir, limit=self._limit + (4 if self.semantic else 0),
                                    cfg=self.cfg, state_dir=self.state_dir)
         out: list[str] = []
-        for e in entries:
+        seen: set[str] = set()
+        for e in entries[:self._limit]:
             slug = str(e.get("slug") or "")
-            if slug and slug not in out:
+            if slug and slug not in seen:
                 out.append(slug)
+                seen.add(slug)
+        if self.semantic and len(out) < self._limit:
+            try:
+                import semantic_recall as sr
+                cands = sr.semantic_candidates(query, self.memory_dir, self.cfg, self.state_dir, top_k=5)
+                max_add = max(0, int(self.cfg.get("recall_semantic_max_add", 1)))
+                added = 0
+                for c in cands:
+                    if added >= max_add or len(out) >= self._limit:
+                        break
+                    slug = str(c.get("slug") or "")
+                    if slug and slug not in seen:
+                        out.append(slug)
+                        seen.add(slug)
+                        added += 1
+            except Exception:
+                pass
         return out
 
     def recall_action(self, case: dict) -> list[str]:
@@ -189,6 +220,10 @@ class PluginAdapter:
             os.environ.pop("LIVING_MEMORY_GLOBAL_DIR", None)
         else:
             os.environ["LIVING_MEMORY_GLOBAL_DIR"] = self._old_global
+        if self._old_daemon is None:
+            os.environ.pop("LIVING_MEMORY_EMBED_DAEMON", None)
+        else:
+            os.environ["LIVING_MEMORY_EMBED_DAEMON"] = self._old_daemon
         shutil.rmtree(self.root, ignore_errors=True)
 
 
@@ -255,9 +290,10 @@ def score_cases(cases: list[dict], returned: dict[str, list[str]]) -> dict:
     }
 
 
-def run_benchmark(dataset_dir: Path = DATASET, adapter_name: str = "plugin") -> dict:
+def run_benchmark(dataset_dir: Path = DATASET, adapter_name: str = "plugin",
+                  semantic: bool = False) -> dict:
     if adapter_name == "plugin":
-        adapter = PluginAdapter()
+        adapter = PluginAdapter(semantic=semantic)
     else:
         raise SystemExit(f"unknown adapter: {adapter_name}")
     try:
@@ -276,6 +312,7 @@ def run_benchmark(dataset_dir: Path = DATASET, adapter_name: str = "plugin") -> 
         lanes.setdefault(str(c.get("lane")), []).append(c)
     report = {
         "adapter": adapter_name,
+        "semantic": bool(semantic),
         "dataset": str(dataset_dir),
         "cases": len(cases),
         "lanes": {name: score_cases(cs, returned) for name, cs in lanes.items()},
@@ -317,20 +354,23 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--dataset", default=str(DATASET))
     ap.add_argument("--adapter", default="plugin")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--semantic", action="store_true",
+                    help="enable the optional semantic add-on (needs fastembed in the running python)")
     ap.add_argument("--label", default="")
     ap.add_argument("--write-baseline", action="store_true",
                     help="write measured metrics to <dataset>/baseline.json")
     args = ap.parse_args(argv)
     dataset_dir = Path(args.dataset).resolve()
-    report = run_benchmark(dataset_dir, args.adapter)
+    report = run_benchmark(dataset_dir, args.adapter, semantic=args.semantic)
     if args.write_baseline:
         baseline = {
             "version": 1,
             "adapter": report["adapter"],
+            "semantic": report["semantic"],
             "lanes": report["lanes"],
             "all": report["all"],
         }
-        out = dataset_dir / "baseline.json"
+        out = dataset_dir / ("baseline-semantic.json" if args.semantic else "baseline.json")
         out.write_text(json.dumps(baseline, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
