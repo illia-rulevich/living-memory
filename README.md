@@ -17,6 +17,7 @@ and background extraction of durable facts and skill candidates at session end.
   substantive iterations that saved nothing.
 - **PreCompact / SessionEnd** run a cheap headless model over the transcript to extract new memories,
   skill candidates (reviewed manually), and usefulness judgements for every recall that was injected.
+  Extracted `feedback` rules need a verbatim quote from a user message as evidence, else they are rejected.
 - **Audit** (`memory_core.py audit`, used by `/dream`): expired/stale notes (`expires:`/`verified:`),
   recalled-but-never-used notes, near-duplicates, broken `[[links]]`.
 

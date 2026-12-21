@@ -605,3 +605,23 @@ def test_append_index_parallel_writes_keep_all_lines(env):
     for i in range(n):
         for j in range(5):
             assert text.count(f"(note-{i}-{j}.md)") == 1
+
+
+def test_skill_gate_multi_term_head_match_with_only_common_terms(env):
+    # 10 skills, each query term appears in 4 head descriptions -> idf ~0.89,
+    # below recall_skill_head_idf_min (2.4). Only the 3-term head match may pass.
+    env.add_skill("target", "When running alpha beta gamma calibration workflow", "Steps.")
+    env.add_skill("ab", "When running alpha beta calibration workflow", "Steps.")
+    env.add_skill("ag", "When running alpha gamma calibration workflow", "Steps.")
+    env.add_skill("bg", "When running beta gamma calibration workflow", "Steps.")
+    for i in range(6):
+        env.add_skill(f"other-{i}", f"When running delta epsilon calibration process {i}", "Steps.")
+    cfg = dict(mc.DEFAULT_CONFIG)
+    cfg.update({
+        "recall_threshold_scale": False,
+        "recall_skill_min_score": 1.0,
+        "recall_skill_keep_ratio": 0.0,
+    })
+    assert mc.search_skills("alpha beta", env.project, limit=5, cfg=cfg, state_dir=env.state_dir) == []
+    res = mc.search_skills("alpha beta gamma", env.project, limit=5, cfg=cfg, state_dir=env.state_dir)
+    assert [r["slug"] for r in res] == ["target"]

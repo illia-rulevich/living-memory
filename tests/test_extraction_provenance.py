@@ -1,0 +1,68 @@
+"""Feedback extracted from transcripts requires verbatim user-message evidence."""
+from __future__ import annotations
+
+import memory_core as mc
+import reflect_bg
+from conftest import assistant_msg, user_msg
+
+
+def _ctx(env):
+    return mc.Ctx(env.event(), session_id=env.session_id)
+
+
+def test_feedback_requires_quote_from_user_segment(env):
+    env.write_transcript([
+        user_msg("Мы в этом проекте не используем pytest, только unittest. Запомни."),
+        assistant_msg("Понял, буду использовать unittest. " * 10),
+    ])
+    _stats, digest = mc.analyze_transcript(env.transcript)
+    data = {"memories": [
+        {
+            "slug": "no-pytest", "title": "No pytest", "type": "feedback",
+            "description": "Use unittest, not pytest",
+            "body": "Use unittest.\n**Why:** user said so.\n**How to apply:** run unittest discover.",
+            "evidence": "«не используем pytest, только unittest»",
+        },
+        {
+            "slug": "from-assistant", "title": "Assistant echo", "type": "feedback",
+            "description": "d", "body": "b",
+            "evidence": "Понял, буду использовать unittest",
+        },
+        {
+            "slug": "no-evidence", "title": "No evidence", "type": "feedback",
+            "description": "d", "body": "b",
+        },
+        {
+            "slug": "tiny-evidence", "title": "Tiny evidence", "type": "feedback",
+            "description": "d", "body": "b", "evidence": "ок",
+        },
+        {
+            "slug": "normal-fact", "title": "Fact", "type": "project",
+            "description": "d", "body": "b",
+        },
+    ]}
+    res = reflect_bg.apply_extraction(_ctx(env), data, digest=digest)
+    assert res["memories_added"] == ["no-pytest", "normal-fact"]
+    rejected = " | ".join(res["rejected"])
+    assert "feedback without user evidence: from-assistant" in rejected
+    assert "feedback without user evidence: no-evidence" in rejected
+    assert "feedback without user evidence: tiny-evidence" in rejected
+    assert (env.memory_dir / "no-pytest.md").exists()
+    assert not (env.memory_dir / "from-assistant.md").exists()
+
+
+def test_feedback_rejected_when_digest_missing(env):
+    data = {"memories": [{
+        "slug": "rule", "title": "Rule", "type": "feedback",
+        "description": "d", "body": "b", "evidence": "always use metric units",
+    }]}
+    res = reflect_bg.apply_extraction(_ctx(env), data)
+    assert res["memories_added"] == []
+    assert "feedback without user evidence: rule" in res["rejected"]
+
+
+def test_prompt_requires_feedback_evidence(env):
+    _stats, digest = mc.analyze_transcript(env.transcript)
+    prompt = reflect_bg.build_prompt(_ctx(env), digest)
+    assert '"evidence"' in prompt
+    assert "### User" in prompt

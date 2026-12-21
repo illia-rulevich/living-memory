@@ -164,6 +164,8 @@ reports >200 lines, `/dream` rebuilds it with `memory_core.py reindex` (usage-ra
   to add durable facts and skill candidates, and judges usefulness of recalled entries
   (`used|ignored|misleading` + evidence + suggestion) into `recall-feedback.jsonl` (duplicate
   judgements for the same session/outcome are skipped); processed transcripts go to the ledger
-  (`reflected_sessions.json`).
+  (`reflected_sessions.json`). Auto-extracted `feedback` rules are accepted only with an `evidence`
+  quote copied verbatim (>= 6 chars) from a `### User` transcript segment, so pasted third-party text
+  cannot become a standing rule; unverified feedback is rejected.
 - There is no idle/scheduled dream: extraction happens on `PreCompact` and `SessionEnd`; `/dream`
   handles unprocessed sessions on demand.
