@@ -259,7 +259,7 @@ def run_benchmark(dataset_dir: Path = DATASET, adapter_name: str = "plugin") -> 
                 returned[c["id"]] = adapter.recall_action(c)
     finally:
         adapter.close()
-    lanes = {"prompt": [], "path": [], "failure": []}
+    lanes: dict[str, list[dict]] = {}
     for c in cases:
         lanes.setdefault(str(c.get("lane")), []).append(c)
     report = {
@@ -277,8 +277,8 @@ def format_summary(report: dict, label: str = "") -> str:
     lines = []
     if label:
         lines.append(f"[{label}]")
-    for name in ("prompt", "path", "failure", "all"):
-        m = report.get("lanes", {}).get(name) or (report.get("all") if name == "all" else None)
+    for name in list(report.get("lanes", {}).keys()) + ["all"]:
+        m = report.get("all") if name == "all" else report.get("lanes", {}).get(name)
         if not m:
             continue
         lines.append(
