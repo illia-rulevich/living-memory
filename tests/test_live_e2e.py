@@ -32,6 +32,7 @@ def _slug(path: Path) -> str:
     return mc.slugify_project(str(path))
 
 
+@pytest.mark.skipif(not Path(CLAUDE).exists(), reason="claude CLI not found")
 def test_manifest_validates():
     p = subprocess.run([CLAUDE, "plugin", "validate", str(PLUGIN_ROOT)], capture_output=True, text=True, timeout=60)
     assert p.returncode == 0, p.stdout + p.stderr

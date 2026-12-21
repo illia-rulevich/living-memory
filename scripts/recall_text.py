@@ -5,7 +5,7 @@ Pure stdlib module shared by the memory ranker and the action-recall hook.
 Designed for a small mixed Russian/English technical corpus:
   * keeps 2-char domain acronyms and numeric codes (ТС, БД, AN, 201),
   * keeps whole technical compounds and also splits them on punctuation/CamelCase,
-  * applies Snowball-style Russian step-1 stemming (Latin identifiers are not stemmed),
+  * applies Snowball-style Russian stemming (steps 1-3; Latin identifiers are not stemmed),
   * expands conversational/functional stopwords (raw + stem aware).
 """
 from __future__ import annotations
@@ -29,9 +29,8 @@ STOPWORDS = {
     "more", "most", "some", "such", "only", "also", "very", "too", "out", "off",
     "over", "under", "again", "use", "using", "used", "let", "get", "got",
     "make", "please", "thanks", "thank", "maybe", "need", "needs", "want",
-    "code", "file", "files", "line", "lines", "say", "said", "something",
-    "anything", "everything", "nothing", "still", "already", "really",
-    "type", "value",
+    "say", "said", "something", "anything", "everything", "nothing", "still",
+    "already", "really",
     # russian prepositions / pronouns / function words
     "на", "по", "из", "до", "за", "от", "у", "к", "с", "о", "об", "во", "со",
     "ко", "их", "им", "имя", "ей", "ею", "нас", "вас", "ми", "мной", "тобой",
@@ -55,7 +54,7 @@ STOPWORDS = {
     "привет", "пока", "пример", "нибудь", "моего", "моей", "моих", "твоего",
     "твоей", "твоих", "красиво", "аналогично", "ресерч", "общем", "вообще",
     "срабатывать", "отвлекать", "сэкономить", "реагировать", "каждый",
-    "каждую", "каждого", "время", "context", "bloat", "который", "которая",
+    "каждую", "каждого", "время", "который", "которая",
     "которые", "которых", "чтобы", "просто", "иначе", "потому", "поэтому",
     "себя", "кто", "чем", "чего", "кому", "кему", "откуда", "зачем-то",
     "почему-то", "что-то", "кто-то", "какой-то", "какая-то", "какие-то",
@@ -145,10 +144,13 @@ def identifier_keys(raw: str) -> list[str]:
         keys.append(low)
     for part in PUNCT_SPLIT_RE.split(low):
         part = part.strip()
+        # File extensions (json, cs, md, ...) are too generic to be exact
+        # identifier keys: "appsettings.json" must not boost every note that
+        # happens to mention json.
+        if part in KNOWN_EXTENSIONS:
+            continue
         if len(part) >= 4 and part != low:
             keys.append(part)
-        if part.lower() in KNOWN_EXTENSIONS:
-            continue
     # path basename (AN.ClientApi/.../Foo.cs)
     if "/" in low:
         base = low.rsplit("/", 1)[-1]
@@ -205,12 +207,13 @@ def _region_start(word: str, start: int) -> int:
 
 @lru_cache(maxsize=32768)
 def stem_ru(word: str) -> str:
-    """Snowball-style Russian step-1 stemmer (ё normalized to е)."""
+    """Snowball-style Russian stemmer, steps 1-3 (ё normalized to е)."""
     word = normalize(word)
     if len(word) <= 2 or not CYRILLIC_RE.search(word):
         return word
-    # Domain acronyms / mixed technical tokens are not inflected.
-    if word.isupper() or LATIN_RE.search(word) or DIGIT_RE.search(word):
+    # Mixed technical tokens (Latin/digits) are not inflected. All-caps
+    # acronyms are already filtered out in _is_technical before stemming.
+    if LATIN_RE.search(word) or DIGIT_RE.search(word):
         return word
     rv = None
     for i, ch in enumerate(word):

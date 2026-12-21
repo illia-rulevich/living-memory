@@ -567,3 +567,41 @@ def test_curate_index_usage_ranked_hot_list_and_overflow(env, tmp_path):
     # idempotent
     report3 = mc.curate_index(env.memory_dir, state_dir=env.state_dir, top_n=3)
     assert report3["changed"] is False
+
+
+def test_git_commit_returns_false_when_commit_fails(env):
+    env.add_memory("first-note", "d", "b")
+    assert mc.git_commit(env.memory_dir, "memory: first") is True
+    hook = env.memory_dir / ".git" / "hooks" / "pre-commit"
+    hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    hook.chmod(0o755)
+    env.add_memory("second-note", "d", "b")
+    assert mc.git_commit(env.memory_dir, "memory: second") is False
+
+
+def test_append_index_parallel_writes_keep_all_lines(env):
+    import threading
+    env.memory_dir.mkdir(parents=True, exist_ok=True)
+    (env.memory_dir / "MEMORY.md").write_text("# Memory Index\n", encoding="utf-8")
+    n = 8
+    barrier = threading.Barrier(n)
+    errors: list[BaseException] = []
+
+    def worker(i: int) -> None:
+        try:
+            barrier.wait(timeout=5)
+            for j in range(5):
+                mc.append_index(env.memory_dir, f"note-{i}-{j}", f"Note {i}-{j}", "desc")
+        except BaseException as exc:  # pragma: no cover
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(n)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+    assert not errors
+    text = (env.memory_dir / "MEMORY.md").read_text(encoding="utf-8")
+    for i in range(n):
+        for j in range(5):
+            assert text.count(f"(note-{i}-{j}.md)") == 1

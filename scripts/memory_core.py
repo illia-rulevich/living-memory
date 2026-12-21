@@ -24,7 +24,6 @@ from datetime import datetime
 from pathlib import Path
 
 from recall_text import (
-    STOPWORDS as RECALL_STOPWORDS,
     identifier_keys,
     is_identifier,
     normalize as recall_normalize,
@@ -114,33 +113,6 @@ RECALL_INDEX_VERSION = "bm25f-v7"
 RECALL_OUTCOMES = {"used", "ignored", "misleading"}
 
 MEMORY_TYPES = {"user", "feedback", "project", "reference"}
-
-STOPWORDS = {
-    # english
-    "the", "and", "for", "with", "that", "this", "from", "have", "has", "had",
-    "not", "but", "are", "was", "were", "will", "would", "could", "should",
-    "you", "your", "our", "their", "his", "her", "its", "can", "may", "all",
-    "any", "how", "what", "when", "where", "which", "who", "why", "into", "onto",
-    "about", "there", "here", "then", "than", "them", "they", "she", "him",
-    "been", "being", "does", "did", "done", "doing", "just", "like", "more",
-    "most", "some", "such", "only", "also", "very", "too", "out", "off", "over",
-    "under", "again", "use", "using", "used", "let", "get", "got", "make",
-    "code", "file", "files", "line", "lines", "need", "please", "can", "say",
-    # russian
-    "что", "как", "для", "это", "этот", "эта", "эти", "или", "при", "про",
-    "без", "над", "под", "через", "после", "перед", "между", "если", "чтобы",
-    "когда", "где", "куда", "зачем", "почему", "какой", "какая", "какие",
-    "каких", "такой", "такая", "такие", "также", "уже", "еще", "ещё", "буду",
-    "будешь", "будет", "быть", "был", "была", "были", "есть", "нет", "мне",
-    "тебе", "нам", "вам", "них", "него", "нее", "неё", "этом", "этого", "этой",
-    "этих", "том", "того", "той", "тех", "там", "тут", "сюда", "туда", "потом",
-    "сейчас", "теперь", "надо", "нужно", "можно", "нельзя", "давай", "давайте",
-    "сделай", "сделать", "делай", "делать", "проверь", "проверить", "посмотри",
-    "посмотреть", "скажи", "расскажи", "объясни", "покажи", "напиши", "хочу",
-    "нужен", "нужна", "нужно", "нужны", "мои", "мой", "моя", "мое", "моё",
-    "его", "она", "они", "оно", "мы", "вы", "ты", "я", "все", "всё", "вся",
-    "уже", "лишь", "только", "даже", "вот", "это", "эта", "то", "так",
-}
 
 SECRET_PATTERNS = [
     re.compile(r"(?i)\b(password|passwd|pwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token)\s*[:=]\s*['\"]?[A-Za-z0-9_\-./+=]{6,}"),
@@ -548,14 +520,33 @@ def write_memory(memory_dir: Path, slug: str, mtype: str, description: str,
     return path
 
 
-def append_index(memory_dir: Path, slug: str, title: str, description: str) -> None:
-    """Insert a new index line at the top of MEMORY.md, never rewriting existing lines.
+def _acquire_index_lock(lock_path: Path, timeout: float = 2.0) -> bool:
+    """Best-effort cross-platform lock file (O_EXCL) with stale-lock cleanup."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            try:
+                os.write(fd, str(os.getpid()).encode("ascii"))
+            finally:
+                os.close(fd)
+            return True
+        except FileExistsError:
+            try:
+                if time.time() - lock_path.stat().st_mtime > 30:
+                    lock_path.unlink(missing_ok=True)
+                    continue
+            except OSError:
+                pass
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.05)
+        except OSError:
+            return False
 
-    Claude Code injects MEMORY.md into context at session start but caps it (~200
-    lines), so the newest entries must sit at the top to stay visible. Existing
-    content (possibly written by the native auto-memory or by other tools) is kept
-    verbatim; a slug that is already linked is a no-op.
-    """
+
+def _append_index_locked(memory_dir: Path, slug: str, title: str, description: str) -> None:
     index = memory_dir / "MEMORY.md"
     if not index.exists():
         index.write_text("# Memory Index\n\n", encoding="utf-8", newline="\n")
@@ -573,7 +564,38 @@ def append_index(memory_dir: Path, slug: str, title: str, description: str) -> N
         if pos < len(lines) and not lines[pos].strip():
             pos += 1
     new_lines = lines[:pos] + [line] + lines[pos:]
-    index.write_text("\n".join(new_lines) + "\n", encoding="utf-8", newline="\n")
+    tmp = index.with_name(f".MEMORY.md.{os.getpid()}.{time.time_ns()}.tmp")
+    try:
+        tmp.write_text("\n".join(new_lines) + "\n", encoding="utf-8", newline="\n")
+        os.replace(tmp, index)
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def append_index(memory_dir: Path, slug: str, title: str, description: str) -> None:
+    """Insert a new index line at the top of MEMORY.md, never rewriting existing lines.
+
+    Claude Code injects MEMORY.md into context at session start but caps it (~200
+    lines), so the newest entries must sit at the top to stay visible. Existing
+    content (possibly written by the native auto-memory or by other tools) is kept
+    verbatim; a slug that is already linked is a no-op. Parallel sessions can run
+    SessionEnd extraction at the same time, so the read-modify-write is guarded by
+    a lock file in the state dir and the result is written atomically.
+    """
+    memory_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = _default_state_dir_for_memory(memory_dir) / "memory-index.lock"
+    locked = _acquire_index_lock(lock_path)
+    try:
+        _append_index_locked(memory_dir, slug, title, description)
+    finally:
+        if locked:
+            try:
+                lock_path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def git_commit(memory_dir: Path, message: str) -> bool:
@@ -582,17 +604,23 @@ def git_commit(memory_dir: Path, message: str) -> bool:
         return False
     try:
         if not (memory_dir / ".git").exists():
-            subprocess.run([git, "-C", str(memory_dir), "init", "-q"], capture_output=True, timeout=10)
-        subprocess.run([git, "-C", str(memory_dir), "add", "-A"], capture_output=True, timeout=10)
+            init = subprocess.run([git, "-C", str(memory_dir), "init", "-q"], capture_output=True, timeout=10)
+            if init.returncode != 0:
+                return False
+        add = subprocess.run([git, "-C", str(memory_dir), "add", "-A"], capture_output=True, timeout=10)
+        if add.returncode != 0:
+            return False
         diff = subprocess.run([git, "-C", str(memory_dir), "diff", "--cached", "--quiet"], capture_output=True, timeout=10)
         if diff.returncode == 0:
             return False
-        subprocess.run(
+        if diff.returncode != 1:
+            return False
+        commit = subprocess.run(
             [git, "-C", str(memory_dir), "-c", "user.name=living-memory",
              "-c", "user.email=living-memory@local", "commit", "-q", "-m", message],
             capture_output=True, timeout=15,
         )
-        return True
+        return commit.returncode == 0
     except Exception:
         return False
 

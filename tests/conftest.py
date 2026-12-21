@@ -214,6 +214,11 @@ def fake_claude(tmp_path):
         encoding="utf-8",
     )
     script.chmod(0o755)
+    if os.name == "nt":
+        # Windows shutil.which() resolves executables through PATHEXT, not shebangs.
+        (bin_dir / "claude.cmd").write_text(
+            f'@echo off\r\n"{sys.executable}" "{script}" %*\r\n', encoding="utf-8"
+        )
 
     def set_result(obj) -> None:
         payload = obj if isinstance(obj, str) else json.dumps(obj, ensure_ascii=False)

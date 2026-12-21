@@ -85,3 +85,17 @@ def test_sanitize_context_text_redacts_secrets_and_truncates():
     assert "[redacted]" in out
     long = rt.sanitize_context_text("x" * 1000, 50)
     assert len(long) <= 51  # limit + ellipsis marker
+
+
+def test_identifier_keys_skip_known_file_extensions():
+    terms, identifiers = rt.tokenize_query("fix appsettings.json loading")
+    assert identifiers == [["appsettings.json", "appsettings"]]
+    words = [t for t, _ in terms]
+    # extension still participates lexically, just not as an exact-identifier key
+    assert "json" in words and "appsettings" in words
+
+
+def test_generic_technical_words_are_searchable_terms():
+    terms, identifiers = rt.tokenize_query("value type")
+    assert {t for t, _ in terms} == {"value", "type"}
+    assert identifiers == []

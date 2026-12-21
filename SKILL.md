@@ -120,7 +120,7 @@ reports >200 lines, `/dream` rebuilds it with `memory_core.py reindex` (usage-ra
 - `SessionStart`: injects this protocol, global + project `feedback` memories, pending skill candidates
   under `session_start_max_chars`; resets dedup state on `startup|clear|compact`, preserves on `resume|fork`.
 - `UserPromptSubmit`: BM25F lexical retrieval over non-feedback project + global memories and project
-  skills (title/description/body field weights, Russian step-1 stemming, bounded prefix-family
+  skills (title/description/body field weights, Russian Snowball stemming (steps 1-3), bounded prefix-family
   expansion, exact technical identifier boosts, evidence gate, relative top-k cutoff, densest-window
   excerpts). Query cleanup strips IDE attachment/image paths and slash-command XML wrappers; pure
   numeric/date tokens are not identifiers; dotted expressions (`x.Level`) only pass the gate on a strong
