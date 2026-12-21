@@ -88,10 +88,7 @@ def main() -> int:
             }
             sys.stdout.write(json.dumps(out, ensure_ascii=True))
     except Exception as exc:
-        try:
-            Ctx(event).log(f"post_tool_use error: {exc!r}")
-        except Exception:
-            pass
+        log_hook_error(event, "post_tool_use", exc)
     return 0
 
 

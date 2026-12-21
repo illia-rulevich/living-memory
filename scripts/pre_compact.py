@@ -47,10 +47,7 @@ def main() -> int:
         ctx.log(f"pre_compact: spawning extractor trigger={event.get('trigger')} stats={stats}")
         spawn_extractor(ctx)
     except Exception as exc:
-        try:
-            Ctx(event).log(f"pre_compact error: {exc!r}")
-        except Exception:
-            pass
+        log_hook_error(event, "pre_compact", exc)
     return 0
 
 

@@ -35,8 +35,10 @@ is to save the right things in the right place and in a form that can be found a
   Env overrides: `LIVING_MEMORY_MODEL`, `LIVING_MEMORY_STATE_DIR`, `LIVING_MEMORY_GLOBAL_DIR`.
 - **State/cache**: `<project-state-dir>` (normally `~/.claude/projects/<project-slug>/.living-memory-state/`):
   BM25F indices (`recall-index-mem-v2.json`, `recall-index-skills-v2.json`), `recall-triggers-v1.json`,
-  per-session recall state, `recall-feedback.jsonl` (recall hits + `used|ignored|misleading` judgements
-  logged at session end; consumed by `/living-memory:dream` and `scripts/recall_feedback_report.py`).
+  per-session recall state, `recall-injections.jsonl` (structured ground truth: rendered_sha, lane/trigger,
+  hits with score/rank/excerpt_sha/chars), `recall-feedback.jsonl` (recall hits + `used|ignored|misleading`
+  judgements logged at session end; consumed by `/living-memory:dream` and `scripts/recall_feedback_report.py`),
+  `events.jsonl` (structured hook errors), `reflected_sessions.json` (extraction ledger).
 
 ## Routing: where does this belong?
 
@@ -119,6 +121,8 @@ reports >200 lines, `/dream` rebuilds it with `memory_core.py reindex` (usage-ra
   `[[links]]`), review skill/memory-update candidates, audit skills and path triggers (`memory_core.py triggers`).
 - `/living-memory:recall <query>` — search memory (including global) and skills.
 - `/living-memory:search-sessions <query>` — search past Claude Code and OmO session transcripts.
+- `python3 scripts/memory_core.py doctor [--json]` — health report: paths, config drift, feature
+  availability, injection/feedback/session counters, recent hook errors (`events.jsonl`).
 
 ## Automation
 
@@ -173,7 +177,9 @@ reports >200 lines, `/dream` rebuilds it with `memory_core.py reindex` (usage-ra
   extraction still covers the session.
 - `SessionEnd`: runs a detached cheap model (`extract_model`, default `haiku`) over the full transcript
   to add durable facts and skill candidates, and judges usefulness of recalled entries
-  (`used|ignored|misleading` + evidence + suggestion) into `recall-feedback.jsonl` (duplicate
+  (`used|ignored|misleading` + evidence + suggestion) into `recall-feedback.jsonl`, matching transcript
+  attachments to `recall-injections.jsonl` by rendered-text hash (legacy transcripts without a journal
+  fall back to parsing the rendered marker text) (duplicate
   judgements for the same session/outcome are skipped); processed transcripts go to the ledger
   (`reflected_sessions.json`). Auto-extracted `feedback` rules are accepted only with an `evidence`
   quote copied verbatim (>= 6 chars) from a `### User` transcript segment, so pasted third-party text

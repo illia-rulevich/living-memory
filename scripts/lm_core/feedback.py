@@ -1,6 +1,7 @@
 """Recall feedback logs, standing feedback block and per-session recall state."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -20,6 +21,14 @@ def recall_feedback_path(ctx: "Ctx") -> Path:
     return ctx.state_dir / RECALL_FEEDBACK_FILENAME
 
 
+def recall_injections_path(ctx: "Ctx") -> Path:
+    return ctx.state_dir / RECALL_INJECTIONS_FILENAME
+
+
+def _sha256_text(text: str) -> str:
+    return hashlib.sha256(str(text or "").encode("utf-8", errors="replace")).hexdigest()
+
+
 def append_recall_feedback(ctx: "Ctx", record: dict) -> None:
     ctx.state_dir.mkdir(parents=True, exist_ok=True)
     rec = {
@@ -31,12 +40,24 @@ def append_recall_feedback(ctx: "Ctx", record: dict) -> None:
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
 
+def append_injection_journal(ctx: "Ctx", record: dict) -> None:
+    """Append one structured injection record (ground truth for later usefulness judgement)."""
+    ctx.state_dir.mkdir(parents=True, exist_ok=True)
+    rec = {"event": "injection", "ts": datetime.now().isoformat(timespec="seconds"),
+           "session": ctx.session_id}
+    rec.update(record)
+    with open(recall_injections_path(ctx), "a", encoding="utf-8", newline="\n") as f:
+        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+
 def log_recall_event(ctx: "Ctx", prompt: str, included: list[tuple[str, dict]],
                      *, source: str = "prompt", trigger: str | None = None,
                      tool: str | None = None, action_query: str | None = None,
-                     elapsed_ms: float | None = None, shadow: bool = False) -> None:
-    """Log which memories/skills were actually injected (empty hits included)."""
+                     elapsed_ms: float | None = None, shadow: bool = False,
+                     rendered_text: str | None = None, turn: int | None = None) -> None:
+    """Log injected hits (recall-feedback.jsonl) and structured injection journal."""
     hits = []
+    journal_hits = []
     for rank, (kind, entry) in enumerate(included, start=1):
         if not isinstance(entry, dict):
             continue
@@ -46,7 +67,7 @@ def log_recall_event(ctx: "Ctx", prompt: str, included: list[tuple[str, dict]],
             score_val = round(float(entry.get("_score") or 0), 3)
         except Exception:
             score_val = 0.0
-        hits.append({
+        hit = {
             "kind": kind,
             "slug": str(slug),
             "name": str(name),
@@ -55,7 +76,15 @@ def log_recall_event(ctx: "Ctx", prompt: str, included: list[tuple[str, dict]],
             "score": score_val,
             "rank": rank,
             "matched": int(entry.get("_matched") or 0),
-        })
+        }
+        hits.append(hit)
+        excerpt = str(entry.get("_rendered_excerpt") or "")
+        jhit = dict(hit)
+        jhit["description"] = clip(" ".join(str(entry.get("description") or "").split()), 240)
+        jhit["excerpt"] = clip(excerpt, 300)
+        jhit["excerpt_sha"] = _sha256_text(excerpt)[:16]
+        jhit["chars"] = int(entry.get("_rendered_chars") or 0)
+        journal_hits.append(jhit)
     rec = {
         "event": "recall",
         "source": source,
@@ -73,6 +102,52 @@ def log_recall_event(ctx: "Ctx", prompt: str, included: list[tuple[str, dict]],
     if shadow:
         rec["shadow"] = True
     append_recall_feedback(ctx, rec)
+
+    jrec = {
+        "lane": source,
+        "trigger": trigger or source,
+        "query_hash": _sha256_text(" ".join(str(prompt or "").lower().split()))[:16],
+        "hits": journal_hits,
+        "rendered_sha": _sha256_text(rendered_text) if rendered_text else None,
+        "rendered_chars": len(rendered_text) if rendered_text else 0,
+        "injected": bool(rendered_text) and not shadow,
+    }
+    if turn is not None:
+        jrec["turn"] = int(turn)
+    if tool:
+        jrec["tool"] = str(tool)[:80]
+    if elapsed_ms is not None:
+        jrec["elapsed_ms"] = round(float(elapsed_ms), 1)
+    if shadow:
+        jrec["shadow"] = True
+    append_injection_journal(ctx, jrec)
+
+
+def load_injection_journal(state_dir: Path | None, session_id: str | None = None) -> dict[str, dict]:
+    """Map rendered_sha -> injection record for one session (structured recall ground truth)."""
+    out: dict[str, dict] = {}
+    if not state_dir:
+        return out
+    p = Path(state_dir) / RECALL_INJECTIONS_FILENAME
+    try:
+        if not p.exists():
+            return out
+        for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                rec = json.loads(line)
+            except Exception:
+                continue
+            if not isinstance(rec, dict) or rec.get("event") != "injection":
+                continue
+            if session_id and str(rec.get("session") or "") != str(session_id):
+                continue
+            sha = rec.get("rendered_sha")
+            if not sha or not rec.get("injected", True):
+                continue
+            out[str(sha)] = rec
+    except Exception:
+        pass
+    return out
 
 
 PROJECT_FEEDBACK_HEADER = (

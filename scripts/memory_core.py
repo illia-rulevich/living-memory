@@ -34,6 +34,7 @@ from lm_core.recall import (
 from lm_core.feedback import *
 from lm_core.session import *
 from lm_core.audit import *
+from lm_core.health import *
 from recall_text import redact_secrets
 
 
@@ -46,7 +47,7 @@ def main(argv: list[str]) -> int:
     except Exception:
         pass
     if len(argv) < 2:
-        print("usage: memory_core.py search <query> | list | skills | triggers | audit [--json] | reindex [--top N] [--dry-run] [--json]", file=sys.stderr)
+        print("usage: memory_core.py search <query> | list | skills | triggers | audit [--json] | doctor [--json] | reindex [--top N] [--dry-run] [--json]", file=sys.stderr)
         return 2
     cmd = argv[1]
     cwd = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
@@ -110,6 +111,13 @@ def main(argv: list[str]) -> int:
             print(json.dumps(report, ensure_ascii=False, indent=2))
         else:
             print(format_curate(report))
+        return 0
+    if cmd == "doctor":
+        report = build_doctor_report(root, memory_dir, state_dir, load_config(root))
+        if "--json" in argv[2:]:
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+        else:
+            print(format_doctor(report))
         return 0
     if cmd == "audit":
         report = audit_memory(memory_dir, state_dir=state_dir,

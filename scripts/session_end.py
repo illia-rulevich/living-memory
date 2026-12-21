@@ -37,10 +37,7 @@ def main() -> int:
         ctx.log(f"session_end: spawning extractor model={cfg.get('extract_model')} stats={stats}")
         spawn_extractor(ctx)
     except Exception as exc:
-        try:
-            Ctx(event).log(f"session_end error: {exc!r}")
-        except Exception:
-            pass
+        log_hook_error(event, "session_end", exc)
     return 0
 
 

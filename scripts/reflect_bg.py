@@ -32,6 +32,7 @@ from memory_core import (
     list_skills,
     mark_session_processed,
     read_memory_entries,
+    log_hook_error,
     redact_secrets,
     write_memory,
 )
@@ -400,6 +401,7 @@ def _run_extraction(ctx: Ctx, session_id: str, dry_run: bool) -> int:
             recall_events = extract_recall_events(
                 ctx.transcript_path,
                 max_events=int(ctx.config.get("recall_feedback_max_events", 15)),
+                state_dir=ctx.state_dir, session_id=ctx.session_id,
             )
         prompt = build_prompt(ctx, digest, recall_events=recall_events)
         if dry_run:
@@ -422,7 +424,8 @@ def _run_extraction(ctx: Ctx, session_id: str, dry_run: bool) -> int:
         ctx.log(f"reflect_bg: done {json.dumps(summary, ensure_ascii=False)}")
         return 0
     except Exception as exc:
-        ctx.log(f"reflect_bg error: {exc!r}")
+        log_hook_error({"transcript_path": str(ctx.transcript_path or ""), "cwd": str(ctx.cwd),
+                        "session_id": ctx.session_id}, "reflect_bg", exc)
         return 1
 
 

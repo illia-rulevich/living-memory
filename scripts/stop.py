@@ -169,10 +169,7 @@ def main() -> int:
         )
         sys.stdout.write(json.dumps({"decision": "block", "reason": reason}, ensure_ascii=True))
     except Exception as exc:
-        try:
-            Ctx(event).log(f"stop error: {exc!r}")
-        except Exception:
-            pass
+        log_hook_error(event, "stop", exc)
     return 0
 
 

@@ -823,7 +823,10 @@ def format_recall(memories: list[dict], skills: list[dict], max_chars: int = 240
         # Recompute used precisely from joined length to avoid drift.
         used = len(header) + sum(len(x) + 1 for x in mem_parts) - 1
         if included is not None:
-            included.append(("memory", m))
+            inc = dict(m)
+            inc["_rendered_excerpt"] = clip(excerpt, max(0, int(excerpt_chars)))
+            inc["_rendered_chars"] = len(block)
+            included.append(("memory", inc))
 
     parts = ([header] + mem_parts) if mem_parts else []
     if not parts:
@@ -842,7 +845,10 @@ def format_recall(memories: list[dict], skills: list[dict], max_chars: int = 240
             skill_lines.append(line)
             skill_used += extra_line
             if included is not None:
-                included.append(("skill", s))
+                inc = dict(s)
+                inc["_rendered_excerpt"] = clip(s.get("description", ""), 300)
+                inc["_rendered_chars"] = len(line)
+                included.append(("skill", inc))
         if skill_lines:
             parts.append(skill_header + "\n" + "\n".join(skill_lines))
     return "\n".join(parts)

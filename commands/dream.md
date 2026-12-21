@@ -46,4 +46,5 @@ Run a memory consolidation pass ("dream") for this project.
    Also review memory update proposals in `<memory>/.candidates/memory-updates/<slug>.md`: compare with the existing note, apply the proposed description/body (and update `MEMORY.md` if the description changed) if correct, otherwise delete the proposal.
    Review feedback candidates in `<memory>/.candidates/feedback/<slug>.md`: promote to `<memory>/<slug>.md` (type `feedback`, add a `MEMORY.md` line) only if the evidence quote really is a user rule/preference, otherwise delete.
 5. Audit existing project skills (`python3 "${CLAUDE_PLUGIN_ROOT}/scripts/memory_core.py" skills`): fix outdated paths/facts, merge duplicates, improve descriptions so they are discoverable, remove clearly dead skills only after confirming they are outdated.
-6. Report concisely what changed, including recall-feedback changes and any unresolved zero-hit topics.
+6. Run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/memory_core.py" doctor` to check health (recent hook errors in `events.jsonl`, config drift, zero-hit rate, outcome counts) and mention anything actionable.
+7. Report concisely what changed, including recall-feedback changes and any unresolved zero-hit topics.

@@ -22,6 +22,7 @@ import time
 from pathlib import Path
 
 from memory_core import (
+    log_hook_error,
     ACTION_RECALL_MARKER,
     Ctx,
     RECALL_TRIGGERS_FILENAME,
@@ -974,7 +975,7 @@ def main() -> int:
                     ctx, str(state.get("last_prompt") or ""), included,
                     source="action", trigger=trigger_kind, tool=tool_name,
                     action_query=action_query, elapsed_ms=(time.perf_counter() - t0) * 1000.0,
-                    shadow=shadow,
+                    shadow=shadow, rendered_text=recall if not shadow else None, turn=turn,
                 )
             except Exception as exc:
                 ctx.log(f"action_recall feedback log error: {exc!r}")
@@ -991,13 +992,7 @@ def main() -> int:
             out["systemMessage"] = notice
         sys.stdout.write(json.dumps(out, ensure_ascii=True))
     except Exception as exc:
-        try:
-            if ctx is not None:
-                ctx.log(f"action_recall error: {exc!r}")
-            else:
-                Ctx(event).log(f"action_recall error: {exc!r}")
-        except Exception:
-            pass
+        log_hook_error(event, "action_recall", exc)
     return 0
 
 

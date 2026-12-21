@@ -1,6 +1,7 @@
 """Session layer: transcript digest, recall events/judgements, session ledger, extractor spawn."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -16,7 +17,7 @@ from .config import *
 from .store import *
 from .store import _acquire_index_lock
 from .recall import clip
-from .feedback import append_recall_feedback, recall_feedback_path
+from .feedback import append_recall_feedback, load_injection_journal, recall_feedback_path
 
 # --------------------------------------------------------------------------
 # transcript analysis
@@ -208,11 +209,17 @@ def parse_recall_context(text: str) -> list[dict]:
     return entries
 
 
-def extract_recall_events(path: Path | None, max_events: int | None = None) -> list[dict]:
-    """Collect automatic recall injections from a transcript with the assistant's follow-up actions."""
+def extract_recall_events(path: Path | None, max_events: int | None = None,
+                          state_dir: Path | None = None, session_id: str | None = None) -> list[dict]:
+    """Collect recall injections with the assistant's follow-up actions.
+
+    Prefers the structured injection journal (matched by rendered text hash); falls
+    back to parsing the rendered marker text for legacy transcripts without journal.
+    """
     events: list[dict] = []
     if not path or not Path(path).exists():
         return events
+    journal = load_injection_journal(state_dir, session_id)
     current_prompt = ""
     active: dict | None = None
     followup_parts: list[str] = []
@@ -250,6 +257,32 @@ def extract_recall_events(path: Path | None, max_events: int | None = None) -> l
                 pieces = content if isinstance(content, list) else [content]
                 for piece in pieces:
                     s = str(piece or "")
+                    journal_rec = journal.get(hashlib.sha256(s.encode("utf-8", errors="replace")).hexdigest())
+                    if journal_rec is not None:
+                        recalled = [
+                            {
+                                "kind": h.get("kind", "memory"),
+                                "type": h.get("type", ""),
+                                "scope": h.get("scope", "project"),
+                                "ref": h.get("slug", ""),
+                                "description": h.get("description", ""),
+                                "excerpt": h.get("excerpt", ""),
+                            }
+                            for h in (journal_rec.get("hits") or []) if isinstance(h, dict)
+                        ]
+                        if not recalled:
+                            continue
+                        ev = {
+                            "query": current_prompt,
+                            "source": journal_rec.get("lane") or "prompt",
+                            "trigger": journal_rec.get("trigger") or "",
+                            "recalled": recalled,
+                            "followup": "",
+                        }
+                        events.append(ev)
+                        active = ev
+                        followup_parts = []
+                        continue
                     is_action = ACTION_RECALL_MARKER in s and RECALL_MARKER not in s
                     if RECALL_MARKER not in s and not is_action:
                         continue

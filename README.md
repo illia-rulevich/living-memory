@@ -25,6 +25,8 @@ and background extraction of durable facts and skill candidates at session end.
   Recall/semantic caches are JSON (no pickle).
 - **Audit** (`memory_core.py audit`, used by `/dream`): expired/stale notes (`expires:`/`verified:`),
   recalled-but-never-used notes, near-duplicates, broken `[[links]]`.
+- **Doctor** (`memory_core.py doctor [--json]`): paths, config drift vs defaults, fastembed/model/daemon
+  status, memory/injection/feedback/session counters, and recent hook errors from `events.jsonl`.
 
 ## Install
 

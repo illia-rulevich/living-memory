@@ -80,10 +80,7 @@ def main() -> int:
         }
         sys.stdout.write(json.dumps(out, ensure_ascii=True))
     except Exception as exc:
-        try:
-            Ctx(event).log(f"session_start error: {exc!r}")
-        except Exception:
-            pass
+        log_hook_error(event, "session_start", exc)
     return 0
 
 

@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import time
+from datetime import datetime
 from pathlib import Path
 
 from .config import *
@@ -529,3 +530,47 @@ def _default_state_dir_for_memory(memory_dir: Path) -> Path:
         return Path(env)
     return Path(memory_dir).resolve().parent / ".living-memory-state"
 
+# --------------------------------------------------------------------------
+# structured hook events / error log (doctor health)
+
+def events_log_path(ctx: "Ctx") -> Path:
+    return ctx.state_dir / EVENTS_FILENAME
+
+
+def append_hook_event(ctx: "Ctx", hook: str, ok: bool, *, error_class: str = "",
+                      message: str = "", ms: float | None = None, **extra) -> None:
+    try:
+        ctx.state_dir.mkdir(parents=True, exist_ok=True)
+        rec = {
+            "ts": datetime.now().isoformat(timespec="seconds"),
+            "session": ctx.session_id,
+            "hook": str(hook),
+            "ok": bool(ok),
+        }
+        if ms is not None:
+            rec["ms"] = round(float(ms), 1)
+        if error_class:
+            rec["error_class"] = str(error_class)[:80]
+        if message:
+            rec["message"] = str(message)[:400]
+        rec.update(extra)
+        p = events_log_path(ctx)
+        try:
+            if p.exists() and p.stat().st_size > 2_000_000:
+                os.replace(p, p.with_name(p.name + ".1"))
+        except OSError:
+            pass
+        with open(p, "a", encoding="utf-8", newline="\n") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
+def log_hook_error(event: dict, hook: str, exc: BaseException) -> None:
+    """Record a hook failure both in the human log and events.jsonl (never raises)."""
+    try:
+        ctx = Ctx(event)
+        ctx.log(f"{hook} error: {exc!r}")
+        append_hook_event(ctx, hook, False, error_class=type(exc).__name__, message=str(exc)[:400])
+    except Exception:
+        pass

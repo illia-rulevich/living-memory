@@ -674,3 +674,89 @@ def test_redact_secrets_strips_pem_private_key():
     out = mc.redact_secrets(f"before {pem} after")
     assert "MIIEowIBAAKCAQEAtest" not in out
     assert "[redacted-private-key]" in out and out.startswith("before ") and out.endswith(" after")
+
+
+def test_parse_recall_context_round_trip_with_format_recall(env):
+    env.add_memory("lora-rank-collapse", "LoRA rank collapse diagnostics", "Rank collapse body text.")
+    cfg = rank_cfg(recall_threshold_scale=False, recall_min_score=0.0, recall_head_idf_min=0.0,
+                   recall_head_frac_min=0.0, recall_body_rare_idf_min=0.0, recall_keep_ratio=0.0)
+    res = mc.rank_memory_entries("lora rank collapse", env.memory_dir, cfg=cfg,
+                                 state_dir=env.state_dir)
+    assert res
+    included = []
+    out = mc.format_recall(res, [], max_chars=1200, query="lora rank collapse", included=included, excerpt_chars=120)
+    parsed = mc.parse_recall_context(out)
+    assert parsed and parsed[0]["kind"] == "memory" and parsed[0]["ref"] == res[0]["slug"]
+    assert parsed[0]["type"] == "project"
+
+
+def test_injection_journal_ground_truth_and_round_trip(env):
+    import hashlib
+    env.add_memory("lora-rank-collapse", "LoRA rank collapse diagnostics", "Rank collapse body text.")
+    env.add_memory("gpu-busy-check", "Check nvidia-smi before GPU jobs", "GPU busy check body.")
+    ev = env.event(prompt="почему lora rank collapse не лечится?")
+    out = env.hook_json("user_prompt_submit.py", ev)
+    context = out["hookSpecificOutput"]["additionalContext"]
+    jpath = env.state_dir / "recall-injections.jsonl"
+    assert jpath.exists()
+    recs = [json.loads(l) for l in jpath.read_text(encoding="utf-8").splitlines() if l.strip()]
+    rec = recs[-1]
+    assert rec["event"] == "injection" and rec["lane"] == "prompt" and rec["injected"] is True
+    assert rec["rendered_sha"] == hashlib.sha256(context.encode("utf-8")).hexdigest()
+    assert rec["hits"] and rec["hits"][0]["slug"] == "lora-rank-collapse"
+    assert rec["hits"][0]["chars"] > 0
+    assert len(rec["hits"][0]["excerpt_sha"]) == 16
+    assert "query_hash" in rec and "query" not in rec
+
+    # the journal maps the transcript attachment to structured hits
+    env.write_transcript([
+        user_msg("почему lora rank collapse не лечится?"),
+        {"type": "attachment", "attachment": {"type": "hook_additional_context", "content": [context]}},
+        assistant_msg("Смотрю заметку про lora rank collapse. " * 3),
+    ])
+    events = mc.extract_recall_events(env.transcript, state_dir=env.state_dir, session_id=env.session_id)
+    assert len(events) == 1
+    assert events[0]["source"] == "prompt"
+    assert events[0]["recalled"][0]["ref"] == "lora-rank-collapse"
+    assert "rank collapse" in events[0]["followup"].lower()
+
+
+def test_injection_journal_does_not_depend_on_render_format(env):
+    import hashlib
+    opaque = "totally opaque injected block without markers or bullet syntax"
+    env.state_dir.mkdir(parents=True, exist_ok=True)
+    rec = {
+        "event": "injection", "ts": "2026-12-21T12:00:00", "session": "sess-9",
+        "lane": "action", "trigger": "path", "query_hash": "abc", "injected": True,
+        "rendered_sha": hashlib.sha256(opaque.encode("utf-8")).hexdigest(), "rendered_chars": len(opaque),
+        "hits": [{"kind": "memory", "slug": "lora-rank-collapse", "type": "project", "scope": "project",
+                  "description": "d", "excerpt": "e", "rank": 1, "score": 5.0}],
+    }
+    (env.state_dir / "recall-injections.jsonl").write_text(json.dumps(rec) + "\n", encoding="utf-8")
+    env.write_transcript([
+        {"type": "user", "message": {"role": "user", "content": "prompt"}},
+        {"type": "attachment", "attachment": {"type": "hook_additional_context", "content": [opaque]}},
+        assistant_msg("follow up " * 20),
+    ])
+    assert mc.extract_recall_events(env.transcript) == []  # legacy parser can't read it
+    events = mc.extract_recall_events(env.transcript, state_dir=env.state_dir, session_id="sess-9")
+    assert len(events) == 1 and events[0]["source"] == "action" and events[0]["trigger"] == "path"
+    assert events[0]["recalled"][0]["ref"] == "lora-rank-collapse"
+    assert mc.extract_recall_events(env.transcript, state_dir=env.state_dir, session_id="other") == []
+
+
+def test_doctor_report_counts_injections_and_hook_errors(env):
+    env.add_memory("lora-rank-collapse", "LoRA rank collapse diagnostics", "Rank collapse body text.")
+    env.run_hook("user_prompt_submit.py", env.event(prompt="почему lora rank collapse?"))
+    mc.log_hook_error(env.event(), "test_hook", ValueError("boom"))
+    report = mc.build_doctor_report(env.project, env.memory_dir, env.state_dir, dict(mc.DEFAULT_CONFIG))
+    assert report["memory"]["notes"] == 1
+    assert report["recall"]["injections_total"] >= 1
+    assert report["events"]["errors_7d"] == 1
+    assert report["events"]["errors_by_hook"] == {"test_hook": 1}
+    assert report["events"]["last_error"]["error_class"] == "ValueError"
+    assert any("hook error" in w for w in report["warnings"])
+    text = mc.format_doctor(report)
+    assert "living-memory doctor" in text and "injections:" in text and "test_hook" in text
+    recs = [json.loads(l) for l in (env.state_dir / "events.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+    assert recs[-1]["hook"] == "test_hook" and recs[-1]["ok"] is False

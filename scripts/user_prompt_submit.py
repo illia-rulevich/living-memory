@@ -99,11 +99,6 @@ def main() -> int:
             for kind, entry in included:
                 recall_mark_seen(state, kind, entry, "prompt")
             save_recall_state(ctx, state)
-        if cfg.get("recall_feedback_enabled", True) and ctx.transcript_path:
-            try:
-                log_recall_event(ctx, prompt, included, source="prompt", trigger="prompt")
-            except Exception as exc:
-                ctx.log(f"user_prompt_submit feedback log error: {exc!r}")
         pending_reminder = ""
         if cfg.get("stop_pending_reminder", True):
             session_state = ctx.load_state()
@@ -117,6 +112,15 @@ def main() -> int:
                     "If nothing durable was learned, continue the user's request without mentioning this."
                 )
         context = "\n\n".join(x for x in (recall, pending_reminder) if x)
+        if cfg.get("recall_feedback_enabled", True) and ctx.transcript_path:
+            try:
+                log_recall_event(
+                    ctx, prompt, included, source="prompt", trigger="prompt",
+                    rendered_text=context if recall else None,
+                    turn=int(state.get("turn", 0)) if isinstance(state, dict) else None,
+                )
+            except Exception as exc:
+                ctx.log(f"user_prompt_submit feedback log error: {exc!r}")
         if not context:
             return 0
         out = {
@@ -130,10 +134,7 @@ def main() -> int:
             out["systemMessage"] = notice
         sys.stdout.write(json.dumps(out, ensure_ascii=True))
     except Exception as exc:
-        try:
-            Ctx(event).log(f"user_prompt_submit error: {exc!r}")
-        except Exception:
-            pass
+        log_hook_error(event, "user_prompt_submit", exc)
     return 0
 
 
