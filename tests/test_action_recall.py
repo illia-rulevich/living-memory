@@ -137,7 +137,6 @@ def test_failure_match_ok_by_code_and_flags():
     err = "error CS0234: The type or namespace name 'Foo' does not exist"
     assert ar._failure_match_ok(_entry(), err) is True
     assert ar._failure_match_ok(_entry(failure_recall=False), err) is False
-    assert ar._failure_match_ok(_entry(slug="living-memory-plugin"), err) is False
     assert ar._failure_match_ok(_entry(description="unrelated", body="unrelated", name="u"), err) is False
 
 

@@ -104,12 +104,6 @@ META_COMMAND_RE = re.compile(
     re.IGNORECASE,
 )
 
-META_FAILURE_SLUGS = {
-    "living-memory-plugin",
-    "self-observations",
-    "self-aware-lessons",
-}
-
 SCAN_HEAD_CHARS = 16000
 SCAN_TAIL_CHARS = 16000
 RESPONSE_MAX_CHARS = 60000
@@ -453,27 +447,12 @@ def _command_script_paths(clean_cmd: str) -> list[str]:
 def _failure_entities(clean_cmd: str, error_sig: str, error_line: str) -> list[str]:
     out: list[str] = []
     seen: set[str] = set()
-    generic_files = {
-        "program.cs", "main.cs", "startup.cs", "app.cs", "index.js", "index.ts",
-        "package.json", "readme.md", "test.cs", "tests.cs", "globalusings.cs",
-        "agents.md", "claude.md", ".gitignore", "gitignore",
-    }
-    generic_ids = {
-        "clientapi", "adminapi", "taskinspector", "signalprocessor", "supportdb",
-        "monitoring", "filldata", "datatranslation", "unitdevicestorage", "apibase",
-        "debuger", "licenseapi", "migrator", "scheduler", "signalreprocessor",
-        "dereference", "traceback", "exception", "build", "failed", "failure",
-        "system", "service", "services", "windows", "microsoft", "powershell",
-    }
-
     def add(raw: str, path_like: bool = False) -> None:
         val = str(raw or "").strip().strip("`'\".,;:()[]{}<>").replace("\\", "/")
         if len(val) < 4:
             return
         low = val.lower()
-        if low in seen or low in generic_ids:
-            return
-        if low in generic_files:
+        if low in seen:
             return
         if low.endswith((".csproj", ".sln", ".slnx")):
             return
@@ -681,8 +660,7 @@ def _detect_failure(cmd: str, response_text: str, is_error=None) -> tuple[str, s
 def _failure_match_ok(entry: dict, error_sig: str, command: str = "",
                       error_line: str = "", info: dict | None = None) -> bool:
     """Failure hit gate: explicit/meta flag, exact code fast-path, rare-entity fallback."""
-    slug = str(entry.get("slug") or "")
-    if slug in META_FAILURE_SLUGS or entry.get("failure_recall") is False:
+    if entry.get("failure_recall") is False:
         return False
     err_text = " ".join([str(error_sig or ""), str(error_line or "")])
     # Missing-module errors are identified by the missing module name, not by

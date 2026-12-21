@@ -155,3 +155,39 @@ def test_semantic_big_cold_cache_spawns_background_build(env, monkeypatch, tmp_p
     res = sr.semantic_candidates("загадка", env.memory_dir, cfg, env.state_dir)
     assert [r["slug"] for r in res] == ["hidden-note"]
     assert len(FakeTextEmbedding.calls) == 1  # only the query
+
+
+def test_qwen_query_prefix_only_for_qwen_models():
+    qwen = {"recall_semantic_model": "Qwen/Qwen3-Embedding-0.6B-Q"}
+    mini = {"recall_semantic_model": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"}
+    assert sr.query_input("hello", qwen).startswith("Instruct:")
+    assert sr.query_input("hello", qwen).endswith("\nQuery:hello")
+    assert sr.query_input("hello", mini) == "hello"
+    assert sr.query_input("hello", dict(qwen, recall_semantic_query_prefix="X:")).startswith("X:hello")
+
+
+def test_user_prompt_submit_semantic_top_reranks_lexical(env, tmp_path):
+    pytest.importorskip("numpy")
+    fake_lib = tmp_path / "fake_lib"
+    fake_lib.mkdir()
+    (fake_lib / "fastembed.py").write_text(
+        "import numpy as np\n"
+        "class TextEmbedding:\n"
+        "    def __init__(self, model_name=None, cache_dir=None): pass\n"
+        "    def embed(self, texts, batch_size=32):\n"
+        "        for t in texts:\n"
+        "            low = str(t).lower()\n"
+        "            if 'magnet' in low or 'querymarker' in low: v = [1.0, 0.0, 0.0]\n"
+        "            else: v = [0.0, 0.0, 1.0]\n"
+        "            yield np.asarray(v, dtype=np.float32)\n",
+        encoding="utf-8",
+    )
+    env.add_memory("lexical-a", "QZ123 config flag", "Alpha flag details.")
+    env.add_memory("semantic-b", "Vault phrase", "The magnet phrase is hidden here.")
+    import numpy as _np
+    np_site = os.path.dirname(os.path.dirname(_np.__file__))
+    extra = {"PYTHONPATH": os.pathsep.join([str(fake_lib), np_site])}
+    out = env.hook_json("user_prompt_submit.py", env.event(prompt="QZ123 querymarker"), extra_env=extra)
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert "semantic-b" in ctx and "lexical-a" in ctx
+    assert ctx.index("semantic-b") < ctx.index("lexical-a")

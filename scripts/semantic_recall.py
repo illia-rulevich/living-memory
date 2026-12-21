@@ -24,9 +24,22 @@ from pathlib import Path
 
 import memory_core as mc
 
-DEFAULT_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+DEFAULT_MODEL = "Qwen/Qwen3-Embedding-0.6B-Q"
+QWEN_QUERY_PREFIX = (
+    "Instruct: Given a user prompt, retrieve relevant memory notes that answer it or help with the task.\nQuery:"
+)
 _MODEL = None
 _MODEL_NAME = ""
+
+
+def query_input(query: str, cfg: dict, model_name: str | None = None) -> str:
+    """Apply an optional query-side instruction prefix (required by Qwen3-Embedding)."""
+    text = str(query or "")
+    prefix = str(cfg.get("recall_semantic_query_prefix") or "")
+    name = str(model_name or cfg.get("recall_semantic_model") or DEFAULT_MODEL).lower()
+    if not prefix and "qwen3-embedding" in name:
+        prefix = QWEN_QUERY_PREFIX
+    return f"{prefix}{text}" if prefix else text
 
 
 def semantic_enabled(cfg: dict) -> bool:
@@ -520,7 +533,7 @@ def semantic_candidates(query: str, memory_dir: Path, cfg: dict, state_dir: Path
             _build_vectors(Path(memory_dir), cfg, Path(state_dir))
             cache = _load_cache(cpath, model_name)
             items = cache["items"]
-        qtext = str(query)[:2000]
+        qtext = query_input(str(query)[:2000], cfg, model_name)
         qvec = None
         if daemon_enabled(cfg):
             vecs = daemon_embed([qtext], cfg, Path(state_dir))

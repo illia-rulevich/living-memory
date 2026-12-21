@@ -6,7 +6,7 @@ Designed for a small mixed Russian/English technical corpus:
   * keeps 2-char domain acronyms and numeric codes (ТС, БД, AN, 201),
   * keeps whole technical compounds and also splits them on punctuation/CamelCase,
   * applies Snowball-style Russian stemming (steps 1-3; Latin identifiers are not stemmed),
-  * expands conversational/functional stopwords (raw + stem aware).
+  * drops a compact set of closed-class function words (raw + stem aware).
 """
 from __future__ import annotations
 
@@ -17,67 +17,36 @@ from functools import lru_cache
 # stopwords
 
 STOPWORDS = {
-    # english functional words
-    "a", "an", "the", "and", "or", "if", "of", "to", "in", "is", "it", "on",
-    "at", "as", "by", "be", "do", "am", "we", "us", "me", "my", "no", "so",
-    "up", "for", "with", "that", "this", "from", "have", "has", "had",
-    "not", "but", "are", "was", "were", "will", "would", "could", "should",
-    "you", "your", "ours", "our", "their", "his", "her", "its", "can", "may",
-    "all", "any", "how", "what", "when", "where", "which", "who", "why", "into",
-    "onto", "about", "there", "here", "then", "than", "them", "they", "she",
-    "him", "been", "being", "does", "did", "done", "doing", "just", "like",
-    "more", "most", "some", "such", "only", "also", "very", "too", "out", "off",
-    "over", "under", "again", "use", "using", "used", "let", "get", "got",
-    "make", "please", "thanks", "thank", "maybe", "need", "needs", "want",
-    "say", "said", "something", "anything", "everything", "nothing", "still",
-    "already", "really",
-    # russian prepositions / pronouns / function words
-    "на", "по", "из", "до", "за", "от", "у", "к", "с", "о", "об", "во", "со",
-    "ко", "их", "им", "имя", "ей", "ею", "нас", "вас", "ми", "мной", "тобой",
-    "ним", "ней", "них", "сам", "сама", "сами", "само", "самой", "самого",
-    "свою", "своей", "своим", "своих", "свои", "своего", "своё", "своя",
-    "что", "как", "для", "это", "этот", "эта", "эти", "или", "при", "про",
-    "без", "над", "под", "через", "после", "перед", "между", "если", "чтобы",
-    "когда", "где", "куда", "зачем", "почему", "какой", "какая", "какие",
-    "каких", "такой", "такая", "такие", "также", "уже", "еще", "ещё", "буду",
-    "будешь", "будет", "будут", "будем", "будете", "быть", "был", "была", "были",
-    "было", "есть", "нет", "мне", "тебе", "нам", "вам", "них", "него", "нее",
-    "неё", "этом", "этого", "этой", "этих", "том", "того", "той", "тех", "там",
-    "тут", "сюда", "туда", "потом", "сейчас", "теперь", "надо", "нужно",
-    "можно", "нельзя", "давай", "давайте", "сделай", "сделать", "делай",
-    "делать", "проверь", "проверить", "посмотри", "посмотреть", "скажи",
-    "расскажи", "объясни", "покажи", "напиши", "хочу", "нужен", "нужна",
-    "нужно", "нужны", "мои", "мой", "моя", "мое", "моё", "его", "она", "они",
-    "оно", "мы", "вы", "ты", "я", "все", "всё", "вся", "лишь", "только", "даже",
-    "вот", "то", "так", "можешь", "может", "могу", "должен", "должно",
-    "должна", "работать", "работает", "работают", "дальше", "спасибо",
-    "привет", "пока", "пример", "нибудь", "моего", "моей", "моих", "твоего",
-    "твоей", "твоих", "красиво", "аналогично", "ресерч", "общем", "вообще",
-    "срабатывать", "отвлекать", "сэкономить", "реагировать", "каждый",
-    "каждую", "каждого", "время", "который", "которая",
-    "которые", "которых", "чтобы", "просто", "иначе", "потому", "поэтому",
-    "себя", "кто", "чем", "чего", "кому", "кему", "откуда", "зачем-то",
-    "почему-то", "что-то", "кто-то", "какой-то", "какая-то", "какие-то",
-    "проверял", "проверяла", "проверяли", "проверяю", "проверяет", "проверять",
-    "тоже", "описал", "описала", "описали",
-    "смотри", "смотреть", "видно", "показать", "понять", "понимаю", "значит",
-    # generic conversational / temporal words that caused unrelated recall
-    "тогда", "другой", "другая", "другое", "другие", "других", "другом",
-    "хорошо", "раз", "всего", "сам", "сама", "сами", "новый", "новая",
-    "новое", "новые", "новых", "нового", "новому", "старый", "старая",
-    "старое", "старые", "старых", "старого", "текущий", "текущая", "текущее",
-    "текущие", "текущих", "лучше", "вопрос", "вопросы", "вопросов", "задача",
-    "задачи", "задачу", "задач", "задачей", "кажется", "видимо", "скорее",
-    "сегодня", "сегодняшний", "сегодняшняя", "сегодняшние", "вчера", "завтра",
-    "является", "являются", "будучи", "например", "меня", "обо", "будто",
-    "думаю", "думал", "знаю", "шарю", "хз", "впервые", "насколько", "учитывая",
-    "несколько", "достаточно", "мало", "могут", "дает", "дают", "стал", "стала",
-    "стали", "особенно", "всяк", "всякий", "всякие", "внешн", "внешний",
-    "внешние", "похоже", "наверное", "конечно", "получается",
-    # short particles / conversational fillers
-    "не", "ни", "же", "бы", "ли", "ну", "уж", "хоть", "хотя", "да", "ок", "окей",
-    "ладно", "действительно", "реально", "много", "наоборот", "инфа", "инфу",
-    "инфо", "вроде", "типа", "короче", "блин", "пожалуйста", "спс", "плиз",
+    # english function words
+    "a", "about", "again", "all", "already", "also", "am", "an", "and", "any",
+    "anything", "are", "as", "at", "be", "been", "being", "but", "by", "can",
+    "could", "did", "do", "does", "doing", "done", "everything", "for", "from", "get",
+    "got", "had", "has", "have", "her", "here", "him", "his", "how", "if",
+    "in", "into", "is", "it", "its", "just", "let", "like", "make", "may",
+    "maybe", "me", "more", "most", "my", "need", "needs", "no", "not", "nothing",
+    "of", "off", "on", "only", "onto", "or", "our", "ours", "out", "over",
+    "please", "really", "said", "say", "she", "should", "so", "some", "something", "still",
+    "such", "than", "thank", "thanks", "that", "the", "their", "them", "then", "there",
+    "they", "this", "to", "too", "under", "up", "us", "use", "used", "using",
+    "very", "want", "was", "we", "were", "what", "when", "where", "which", "who",
+    "why", "will", "with", "would", "you", "your",
+    # russian function / conversational words frequent in user prompts
+    "без", "будем", "будет", "будто", "буду", "будут", "бы", "был", "была", "были",
+    "было", "быть", "видимо", "во", "вообще", "вот", "вроде", "все", "всего", "где",
+    "да", "давай", "даже", "дальше", "делать", "для", "до", "должен", "других", "другой",
+    "думаю", "его", "если", "есть", "еще", "же", "за", "зачем", "значит", "знаю",
+    "из", "или", "их", "каждый", "кажется", "как", "какая", "какие", "какие-то", "какой",
+    "какой-то", "когда", "конечно", "короче", "который", "ладно", "ли", "лучше", "мало", "между",
+    "меня", "мне", "много", "могу", "моего", "может", "можешь", "можно", "мы", "на",
+    "над", "надо", "напиши", "нас", "насколько", "не", "него", "несколько", "нет", "ни",
+    "ним", "них", "ну", "нужен", "нужно", "об", "обо", "она", "они", "оно",
+    "от", "перед", "по", "под", "пока", "получается", "понимаю", "после", "посмотри", "потом",
+    "потому", "похоже", "почему", "почему-то", "поэтому", "при", "привет", "пример", "про", "просто",
+    "работает", "раз", "реально", "сам", "свои", "сделай", "сделать", "сейчас", "скорее", "со",
+    "стал", "стала", "старый", "так", "такой", "там", "тебе", "теперь", "то", "тогда",
+    "того", "тоже", "только", "том", "тут", "ты", "уже", "учитывая", "хз", "хорошо",
+    "хочу", "чего", "чем", "через", "что", "что-то", "чтобы", "эти", "это", "этого",
+    "этой", "этом", "этот",
 }
 
 STOP_STEMS: set[str] = set()
@@ -185,16 +154,6 @@ _NOUN = re.compile(
 )
 _DERIVATIONAL = re.compile(r"(ость|есть)$")
 
-# Snowball step-1 stems nouns with a fleeting vowel differently from the other
-# forms of the same word ("точек" vs "точки" -> "точк") and leaves singular -е
-# unstripped ("точке"). Map these explicit stems onto the common stem so query
-# and document forms collapse to one term.
-STEM_ALIASES = {
-    "точек": "точк",
-    "точке": "точк",
-}
-
-
 def _region_start(word: str, start: int) -> int:
     seen_vowel = False
     for i in range(start, len(word)):
@@ -263,7 +222,7 @@ def stem_ru(word: str) -> str:
 
     if len(word) < 2:
         return normalize(word) or word
-    return STEM_ALIASES.get(word, word)
+    return word
 
 
 def _is_technical(raw: str) -> bool:
@@ -347,15 +306,6 @@ def tokenize_doc(text: str) -> list[str]:
     return out
 
 
-SYNONYMS = {
-    # small, high-precision technical synonym table (query term -> expanded terms)
-    "tls": ["https"],
-    "реколл": ["recall"],
-    "бэкап": ["backup"],
-    "бекап": ["backup"],
-}
-
-
 COMMAND_WRAPPER_RE = re.compile(
     r"<(command-(?:message|name))[^>]*>.*?</\1>", re.IGNORECASE | re.DOTALL
 )
@@ -396,10 +346,6 @@ def tokenize_query(query: str) -> tuple[list[tuple[str, float]], list[list[str]]
         for term, weight in _terms_for_raw_token(raw):
             if weight > terms.get(term, -1.0):
                 terms[term] = weight
-    for term, weight in list(terms.items()):
-        for syn in SYNONYMS.get(term, []):
-            if syn not in terms:
-                terms[syn] = min(weight, 1.0)
     return [(t, w) for t, w in terms.items()], identifiers
 
 

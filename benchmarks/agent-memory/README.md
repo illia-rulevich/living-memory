@@ -56,10 +56,13 @@ inputs/outputs; they never inspect scoring internals, stopword lists, regexes or
 `python3 tools/agent_memory_bench.py [--json] [--label NAME] [--semantic]`
 
 `--semantic` makes the plugin adapter mirror the prompt hook's optional semantic add-on
-(`search_memory` → if slots are free, `semantic_candidates` with `recall_semantic_max_add=1`,
-cosine >= `recall_semantic_min_cos` default 0.55; in-process embedding, no daemon). It needs a Python with `fastembed` installed and
-a cached/loadable model; run with `--write-baseline` to write `baseline-semantic.json` separately
-so the lexical CI baseline stays untouched.
+(`search_memory` → semantic top-1 via `semantic_candidates`, cosine >= `recall_semantic_min_cos`
+default 0.55, prepended when it is not already in the lexical list; in-process embedding, no daemon).
+The default model is `Qwen/Qwen3-Embedding-0.6B-Q` with its query instruction prefix (`semantic_recall.query_input`);
+model loading takes a few seconds and the cold note-vector build for a 2000-note corpus takes minutes
+(background in production). It needs a Python with `fastembed` installed and a cached/loadable model;
+run with `--write-baseline` to write `baseline-semantic.json` separately so the lexical CI baseline
+stays untouched.
 
 An adapter implements three methods:
 
@@ -81,21 +84,27 @@ and metrics stay the same.
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | prompt | 73/32 | 0.466 | 0.479 | 0.473 | 0.750 | 0.600 | 0.585 | 0.520 | 0.094 |
 | path | 13/5 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0.000 | 0.000 |
-| failure | 5/5 | 1.000 | 1.000 | 1.000 | 0.833 | 0.900 | 0.909 | 0.000 | 0.200 |
-| all | 91/42 | 0.571 | 0.582 | 0.577 | 0.806 | 0.677 | 0.676 | 0.418 | 0.095 |
+| failure | 5/5 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0.000 | 0.000 |
+| all | 91/42 | 0.571 | 0.582 | 0.577 | 0.818 | 0.684 | 0.680 | 0.418 | 0.071 |
 
-With `--semantic` (fastembed multilingual MiniLM, prompt lane; path/failure unchanged):
+With `--semantic` (default Qwen3-Embedding-0.6B-Q + query instruction, semantic-first rerank; prompt lane;
+path/failure unchanged):
 
 | lane | hit@1 | hit@2 | MRR | prec_inj | dec_acc | F1 | zero_hit | neg_fp |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| prompt | 0.548 | 0.562 | 0.555 | 0.724 | 0.648 | 0.633 | 0.438 | 0.125 |
-| all | 0.637 | 0.648 | 0.643 | 0.779 | 0.714 | 0.708 | 0.352 | 0.119 |
+| prompt | 0.603 | 0.630 | 0.616 | 0.783 | 0.695 | 0.698 | 0.370 | 0.094 |
+| all | 0.681 | 0.703 | 0.692 | 0.833 | 0.759 | 0.763 | 0.297 | 0.071 |
 
-On the private blind OmO suites (2120 notes) at 0.55: helpful hit@1 .305 → .430 (dec_acc .344 → .463,
-F1 .459 → .593, neg_fp 0), strict direct hit@1 .220 → .321, hit@2 .294 → .468, F1 .362 → .483,
-neg_fp .118 → .216. The cosine threshold sweep showed 0.50 maximizes raw hit but pushes direct
-neg_fp to .333; 0.55 is the balance (weighted toward precision). Semantic is a coverage tool, not a
-free precision win.
+Lexical vs semantic (all lanes): hit@1 .571→.681, dec_acc .684→.759, F1 .680→.763, zero_hit
+.418→.297, neg_fp .071 unchanged; precision .818→.833.
+
+On the private OmO set (2120 notes) we built a fair holdout of 240 prompts whose judged candidate pool
+is the union of top candidates from BM25 + MiniLM + Qwen + mpnet + Potion + random notes (judge: haiku,
+grades 0/1/2). With that expanded pool, Qwen3 outperforms MiniLM on pure ranking (holdout direct
+top-1 .532 vs .338, helpful .789 vs .599). Plugin policy at cos 0.55 (semantic-first rerank) gave:
+helpful hit@1 .643, F1 .750, neg_fp 0; strict direct hit@1 .472, hit@2 .524, F1 .568, neg_fp .182.
+Earlier MiniLM/blind numbers built on MiniLM-selected candidate pools were biased toward MiniLM;
+those benches are kept as development sets, not for model selection.
 
 ## Caveats
 

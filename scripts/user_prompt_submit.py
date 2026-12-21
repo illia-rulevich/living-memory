@@ -58,27 +58,30 @@ def main() -> int:
             ]
         memories = memories[:max(0, limit)]
 
-        if len(memories) < limit:
-            try:
-                from semantic_recall import semantic_candidates
+        # Optional semantic layer: a confident semantic top-1 outranks the
+        # lexical list (it may replace the weakest lexical slot); when it is
+        # already in the lexical list the lexical order is kept.
+        try:
+            from semantic_recall import semantic_candidates
+            max_add = max(0, int(cfg.get("recall_semantic_max_add", 1)))
+            if max_add > 0:
                 cands = semantic_candidates(prompt, ctx.memory_dir, cfg, ctx.state_dir, top_k=5)
                 seen = {m["slug"] for m in memories}
-                max_add = max(0, int(cfg.get("recall_semantic_max_add", 1)))
-                added = 0
+                top = None
                 for c in cands:
-                    if added >= max_add or len(memories) >= limit:
-                        break
-                    if c["slug"] in seen:
+                    slug = c.get("slug")
+                    if not slug:
                         continue
                     if state is not None and recall_seen_recent(
-                        state, "memory", c["slug"], int(c.get("mtime_ns") or 0), cfg
+                        state, "memory", slug, int(c.get("mtime_ns") or 0), cfg
                     ):
                         continue
-                    memories.append(c)
-                    seen.add(c["slug"])
-                    added += 1
-            except Exception as exc:
-                ctx.log(f"user_prompt_submit semantic error: {exc!r}")
+                    top = c
+                    break
+                if top is not None and top["slug"] not in seen:
+                    memories = ([top] + memories[:max(0, limit - 1)])[:limit]
+        except Exception as exc:
+            ctx.log(f"user_prompt_submit semantic error: {exc!r}")
 
         skills = search_skills(
             prompt, ctx.project_root, limit=skill_limit + 2, cfg=cfg, state_dir=ctx.state_dir,

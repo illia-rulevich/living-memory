@@ -142,7 +142,9 @@ reports >200 lines, `/dream` rebuilds it with `memory_core.py reindex` (usage-ra
   (`recall_semantic_mode: auto`, needs the optional `fastembed` package): when BM25 returned fewer
   than `recall_limit` notes, adds at most `recall_semantic_max_add` (1) memory whose multilingual
   embedding cosine with the prompt is >= `recall_semantic_min_cos` (0.55) – catches paraphrases and
-  Russian query <-> English note matches; vectors are cached in the state dir and refreshed
+  Russian query <-> English note matches; the default model is Qwen3-Embedding-0.6B-Q with its query
+  instruction prefix applied automatically, and a confident semantic top-1 outranks the lexical list
+  (replacing the weakest lexical slot); vectors are cached in the state dir and refreshed
   incrementally (big cold rebuilds happen in a detached background process). Queries are embedded by
   a local long-lived daemon (`embed_daemon.py`, status in the state dir, idle exit after
   `recall_semantic_daemon_idle_seconds`, default 3600 s) started at SessionStart or lazily; if it is

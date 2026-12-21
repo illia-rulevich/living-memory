@@ -51,11 +51,12 @@ Defaults in `config.json`; per-project overrides in `<project>/.claude/living-me
 Recall IDF/score thresholds scale with corpus size (`recall_threshold_scale`, default on) so the
 defaults calibrated on ~80 notes behave consistently on smaller and larger memories.
 Optional semantic recall (`recall_semantic_mode: auto`, `recall_semantic_min_cos: 0.55`) activates when
-`pip install fastembed` is available in the Python that runs the hooks: a multilingual MiniLM model
-adds a paraphrase/cross-lingual match when lexical BM25 returns too few notes; otherwise the plugin
+`pip install fastembed` is available in the Python that runs the hooks: a multilingual embedding model
+(default `Qwen/Qwen3-Embedding-0.6B-Q`, query instruction prefix applied automatically) adds/reorders
+a paraphrase/cross-lingual match when its cosine is above the threshold; otherwise the plugin
 stays lexical and stdlib-only. The model is cached in `~/.claude/living-memory/models`
 (`LIVING_MEMORY_MODEL_DIR`), note vectors in the project state dir (incremental, built in the
-background on cold start). To avoid reloading the model in every fresh hook process, queries use a
+background on cold start; a 2000-note cold build takes minutes and the model is ~1.1 GB). To avoid reloading the model in every fresh hook process, queries use a
 local long-lived daemon (`embed_daemon.py`, 127.0.0.1, status file in the state dir, idle exit after
 `recall_semantic_daemon_idle_seconds` = 3600 s); it is started at SessionStart or lazily on the first
 semantic prompt, and a hook falls back to direct in-process embedding if the daemon is unavailable.

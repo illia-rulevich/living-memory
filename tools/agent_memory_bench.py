@@ -144,20 +144,15 @@ class PluginAdapter:
             if slug and slug not in seen:
                 out.append(slug)
                 seen.add(slug)
-        if self.semantic and len(out) < self._limit:
+        if self.semantic:
             try:
                 import semantic_recall as sr
-                cands = sr.semantic_candidates(query, self.memory_dir, self.cfg, self.state_dir, top_k=5)
                 max_add = max(0, int(self.cfg.get("recall_semantic_max_add", 1)))
-                added = 0
-                for c in cands:
-                    if added >= max_add or len(out) >= self._limit:
-                        break
-                    slug = str(c.get("slug") or "")
-                    if slug and slug not in seen:
-                        out.append(slug)
-                        seen.add(slug)
-                        added += 1
+                if max_add > 0:
+                    cands = sr.semantic_candidates(query, self.memory_dir, self.cfg, self.state_dir, top_k=5)
+                    top = next((str(c.get("slug") or "") for c in cands if c.get("slug")), "")
+                    if top and top not in seen:
+                        out = ([top] + out[:max(0, self._limit - 1)])[:self._limit]
             except Exception:
                 pass
         return out
@@ -313,6 +308,7 @@ def run_benchmark(dataset_dir: Path = DATASET, adapter_name: str = "plugin",
     report = {
         "adapter": adapter_name,
         "semantic": bool(semantic),
+        "semantic_model": (adapter.cfg.get("recall_semantic_model") if semantic else None),
         "dataset": str(dataset_dir),
         "cases": len(cases),
         "lanes": {name: score_cases(cs, returned) for name, cs in lanes.items()},
@@ -367,6 +363,7 @@ def main(argv: list[str] | None = None) -> int:
             "version": 1,
             "adapter": report["adapter"],
             "semantic": report["semantic"],
+            "semantic_model": report.get("semantic_model"),
             "lanes": report["lanes"],
             "all": report["all"],
         }
