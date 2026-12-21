@@ -87,7 +87,7 @@ class Env:
         payload = json.dumps(event, ensure_ascii=False) if event is not None else ""
         return subprocess.run(
             [sys.executable, str(SCRIPTS / script)],
-            input=payload, capture_output=True, text=True,
+            input=payload, capture_output=True, text=True, encoding="utf-8",
             env=self.env(extra_env), timeout=timeout, cwd=str(self.project),
         )
 

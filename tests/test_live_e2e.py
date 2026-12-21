@@ -34,7 +34,7 @@ def _slug(path: Path) -> str:
 
 @pytest.mark.skipif(not Path(CLAUDE).exists(), reason="claude CLI not found")
 def test_manifest_validates():
-    p = subprocess.run([CLAUDE, "plugin", "validate", str(PLUGIN_ROOT)], capture_output=True, text=True, timeout=60)
+    p = subprocess.run([CLAUDE, "plugin", "validate", str(PLUGIN_ROOT)], capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert p.returncode == 0, p.stdout + p.stderr
     assert "hooks: SessionStart" in p.stdout
     assert "commands: living-memory:recall" in p.stdout
@@ -73,7 +73,7 @@ def test_live_hooks_fire_in_real_claude_session(tmp_path):
     p = subprocess.run(
         [CLAUDE, "--plugin-dir", str(PLUGIN_ROOT), "-p", "почему lora rank collapse не лечится?",
          "--output-format", "json"],
-        capture_output=True, text=True, cwd=str(proj), env=env, timeout=240,
+        capture_output=True, text=True, encoding="utf-8", cwd=str(proj), env=env, timeout=240,
     )
     assert p.returncode == 0, p.stderr[-1000:]
     # last line is the JSON result (gateway warnings may precede it)

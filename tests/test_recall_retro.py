@@ -23,7 +23,7 @@ def claude_transcript(path: Path, tool_file: Path) -> None:
         {"type": "user", "timestamp": "2026-12-19T10:00:00Z",
          "message": {"role": "user", "content": "как собрать датасет?"}},
         {"type": "assistant", "timestamp": "2026-12-19T10:00:01Z", "message": {"role": "assistant", "content": [
-            {"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": str(tool_file)}},
+            {"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": tool_file.as_posix()}},
         ]}},
         {"type": "user", "timestamp": "2026-12-19T10:00:02Z", "message": {"role": "user", "content": [
             {"type": "tool_result", "tool_use_id": "t1", "content": "file contents"},
@@ -80,13 +80,14 @@ def _setup(env, tmp_path):
 def test_parse_transcripts_formats_and_skips(env, tmp_path):
     ct = tmp_path / "claude.jsonl"
     ot = tmp_path / "omo.jsonl"
+    tool_file_posix = Path("/home/pc/proj/synth_clean_train.jsonl").as_posix()
     claude_transcript(ct, Path("/home/pc/proj/synth_clean_train.jsonl"))
     omo_transcript(ot)
     fmt, turns = rr.parse_transcript(ct)
     assert fmt == "claude"
     assert [t["prompt"] for t in turns] == ["как собрать датасет?", "а теперь про lora rank collapse"]
     assert [c["kind"] for c in turns[0]["calls"]] == ["file"]
-    assert turns[0]["calls"][0]["paths"] == ["/home/pc/proj/synth_clean_train.jsonl"]
+    assert turns[0]["calls"][0]["paths"] == [str(tool_file_posix)]
     assert [c["kind"] for c in turns[1]["calls"]] == ["shell"]
     fmt2, turns2 = rr.parse_transcript(ot)
     assert fmt2 == "omo"

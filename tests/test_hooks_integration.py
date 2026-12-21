@@ -123,7 +123,7 @@ def test_post_tool_use_commits_memory_write_and_nudges(env):
     out1 = env.hook_json("post_tool_use.py", env.event(tool_name="Write", tool_input={"file_path": str(mem_file)}))
     assert out1 == {}
     assert (env.memory_dir / ".git").exists()
-    log = subprocess.run(["git", "-C", str(env.memory_dir), "log", "--oneline"], capture_output=True, text=True).stdout
+    log = subprocess.run(["git", "-C", str(env.memory_dir), "log", "--oneline"], capture_output=True, text=True, encoding="utf-8").stdout
     assert "fresh-note.md" in log
     state = json.loads((env.state_dir / f"{env.session_id}.json").read_text(encoding="utf-8"))
     assert state["tool_calls"] == 1 and state["memory_writes"] == 1
@@ -353,12 +353,12 @@ def test_dream_sessions_processes_unprocessed_and_skips_then(env, fake_claude):
     extra = dict(fake_claude.env_extra(), CLAUDE_PROJECT_DIR=str(env.project))
     extra.pop("CLAUDE_PROJECT_DIR")
     p = subprocess.run([sys.executable, str(SCRIPTS / "dream_sessions.py"), "--cwd", str(env.project), "--all"],
-                       capture_output=True, text=True, env=env.env(extra), timeout=60)
+                       capture_output=True, text=True, encoding="utf-8", env=env.env(extra), timeout=60)
     assert p.returncode == 0, p.stderr
     assert "Processed 1/1" in p.stdout, p.stdout + p.stderr
     assert (proj / "memory" / "dream-fact.md").exists()
     p2 = subprocess.run([sys.executable, str(SCRIPTS / "dream_sessions.py"), "--cwd", str(env.project), "--all"],
-                        capture_output=True, text=True, env=env.env(extra), timeout=60)
+                        capture_output=True, text=True, encoding="utf-8", env=env.env(extra), timeout=60)
     assert "No unprocessed sessions found" in p2.stdout
 
 
@@ -377,7 +377,7 @@ def test_recall_feedback_report(env):
     (state_dir / "recall-feedback.jsonl").write_text(
         "\n".join(json.dumps(r, ensure_ascii=False) for r in recs) + "\n", encoding="utf-8")
     p = subprocess.run([sys.executable, str(SCRIPTS / "recall_feedback_report.py")],
-                       capture_output=True, text=True, env=env.env(), cwd=str(env.project), timeout=30)
+                       capture_output=True, text=True, encoding="utf-8", env=env.env(), cwd=str(env.project), timeout=30)
     assert p.returncode == 0, p.stderr
     assert "recall events=2" in p.stdout
     assert "zero-hit prompts=1" in p.stdout
@@ -385,7 +385,7 @@ def test_recall_feedback_report(env):
     assert "стало неактуально" in p.stdout
     assert "совсем другой вопрос" in p.stdout
     pj = subprocess.run([sys.executable, str(SCRIPTS / "recall_feedback_report.py"), "--json"],
-                        capture_output=True, text=True, env=env.env(), cwd=str(env.project), timeout=30)
+                        capture_output=True, text=True, encoding="utf-8", env=env.env(), cwd=str(env.project), timeout=30)
     report = json.loads(pj.stdout)
     assert report["slugs"]["lora-note"]["misleading"] == 1
 
@@ -400,7 +400,7 @@ def test_search_sessions_finds_past_session(env):
     ]
     (proj / "sess-a.jsonl").write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
     p = subprocess.run([sys.executable, str(SCRIPTS / "search_sessions.py"), '"rank collapse"'],
-                       capture_output=True, text=True, env=env.env(), cwd=str(env.project), timeout=30)
+                       capture_output=True, text=True, encoding="utf-8", env=env.env(), cwd=str(env.project), timeout=30)
     assert p.returncode == 0, p.stderr
     assert "sess-a" in p.stdout
     assert "rank collapse" in p.stdout
@@ -436,7 +436,7 @@ def test_global_memory_flows_through_hooks(env):
     gfile.write_text("---\nname: global-new-note\ndescription: d\n---\nbody\n", encoding="utf-8")
     env.hook_json("post_tool_use.py", env.event(tool_name="Write", tool_input={"file_path": str(gfile)}))
     assert (env.global_dir / ".git").exists()
-    log = subprocess.run(["git", "-C", str(env.global_dir), "log", "--oneline"], capture_output=True, text=True).stdout
+    log = subprocess.run(["git", "-C", str(env.global_dir), "log", "--oneline"], capture_output=True, text=True, encoding="utf-8").stdout
     assert "global-new-note.md" in log
 
 
@@ -556,12 +556,12 @@ def test_extractor_lock_prevents_duplicate_run_and_is_released(env, fake_claude)
     extra = fake_claude.env_extra()
     cmd = [sys.executable, str(SCRIPTS / "reflect_bg.py"), env.session_id, str(env.transcript), str(env.project)]
     p = env.run_hook("reflect_bg.py", None, extra_env=extra) if False else subprocess.run(
-        cmd, capture_output=True, text=True, env=env.env(extra), timeout=30)
+        cmd, capture_output=True, text=True, encoding="utf-8", env=env.env(extra), timeout=30)
     assert p.returncode == 0, p.stderr
     assert not fake_claude.log_file.exists()
     assert not (env.memory_dir / "locked-fact.md").exists()
     lock.unlink()
-    p2 = subprocess.run(cmd, capture_output=True, text=True, env=env.env(extra), timeout=30)
+    p2 = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", env=env.env(extra), timeout=30)
     assert p2.returncode == 0, p2.stderr
     assert (env.memory_dir / "locked-fact.md").exists()
     assert not lock.exists()

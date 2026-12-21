@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 from pathlib import Path
 
 import pytest
@@ -23,8 +25,16 @@ def rank_cfg(**over):
 
 def test_slugify_project_matches_claude_code_rule(tmp_path):
     # Claude Code replaces every non-alphanumeric character (dots/underscores included).
-    assert mc.slugify_project("/home/pc/Yunona-brain") == "-home-pc-Yunona-brain"
-    assert mc.slugify_project("/home/pc/foo.bar_baz") == "-home-pc-foo-bar-baz"
+    if os.name == "nt":
+        assert mc.slugify_project(r"C:\home\pc\Yunona-brain") == "C--home-pc-Yunona-brain"
+        assert mc.slugify_project(r"C:\home\pc\foo.bar_baz") == "C--home-pc-foo-bar-baz"
+    else:
+        assert mc.slugify_project("/home/pc/Yunona-brain") == "-home-pc-Yunona-brain"
+        assert mc.slugify_project("/home/pc/foo.bar_baz") == "-home-pc-foo-bar-baz"
+    p = tmp_path / "foo.bar_baz"
+    slug = mc.slugify_project(str(p))
+    assert "." not in slug and "_" not in slug
+    assert slug == re.sub(r"[^A-Za-z0-9]", "-", str(p.resolve()))
 
 
 # ---------------------------------------------------------------------------
@@ -380,14 +390,15 @@ def test_feedback_block_includes_global_feedback(env, monkeypatch):
     assert "Use metric units" in block
 
 
-def test_extract_links_and_format_recall_shows_path_and_related():
+def test_extract_links_and_format_recall_shows_path_and_related(tmp_path):
     assert mc.extract_links("See [[alpha-note]] and [[Beta_Note]] and again [[alpha-note]], not [single]") == [
         "alpha-note", "beta_note"]
+    note_path = tmp_path / "a.md"
     mem = {"slug": "a", "name": "a", "type": "project", "description": "Desc",
-           "body": "Body without links in excerpt window " * 5, "path": Path("/tmp/a.md"),
+           "body": "Body without links in excerpt window " * 5, "path": note_path,
            "related": ["b-note", "a"]}
     out = mc.format_recall([mem], [], max_chars=600, query="body", include_paths=True, excerpt_chars=80)
-    assert "Full note: /tmp/a.md" in out
+    assert f"Full note: {note_path}" in out
     assert "Related notes: [[b-note]]" in out
     assert "[[a]]" not in out  # self-link dropped
 

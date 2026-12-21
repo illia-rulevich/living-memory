@@ -23,8 +23,11 @@ HOOKS = json.loads((PLUGIN_ROOT / "hooks" / "hooks.json").read_text(encoding="ut
 def hook_command(event_name: str) -> list[str]:
     entries = HOOKS[event_name]
     cmd = entries[0]["hooks"][0]["command"]
-    resolved = cmd.replace("${CLAUDE_PLUGIN_ROOT}", str(PLUGIN_ROOT))
-    parts = shlex.split(resolved)
+    root = str(PLUGIN_ROOT).replace("\\", "/") if os.name == "nt" else str(PLUGIN_ROOT)
+    resolved = cmd.replace("${CLAUDE_PLUGIN_ROOT}", root)
+    parts = shlex.split(resolved, posix=os.name != "nt")
+    if os.name == "nt":
+        parts = [p.strip('"') for p in parts]
     if parts and parts[0] in ("python3", "python"):
         parts[0] = sys.executable
     return parts
@@ -41,7 +44,7 @@ class Session:
         event = self.env.event(hook_event_name=event_name, **fields)
         p = subprocess.run(
             hook_command(event_name), input=json.dumps(event, ensure_ascii=False),
-            capture_output=True, text=True, cwd=str(self.env.project), timeout=30,
+            capture_output=True, text=True, encoding="utf-8", cwd=str(self.env.project), timeout=30,
             env=self.env.env(self.fake.env_extra()),
         )
         assert p.returncode == 0, f"{event_name} failed: {p.stderr}"
@@ -147,7 +150,7 @@ def test_full_session_flow(env, fake_claude):
     post = s.call_hook("PostToolUse", tool_name="Write", tool_input={"file_path": str(new_note)})
     assert post == {}
     git_log = subprocess.run(["git", "-C", str(env.memory_dir), "log", "--oneline"],
-                             capture_output=True, text=True).stdout
+                             capture_output=True, text=True, encoding="utf-8").stdout
     assert "session-learning.md" in git_log
     stop2 = s.call_hook("Stop", stop_hook_active=False)
     assert stop2 == {}
