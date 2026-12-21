@@ -167,3 +167,26 @@ def test_action_allowed_cooldown_and_caps():
     assert ar._action_allowed(state, 3, cfg, 100, 5000.0)       # session chars 300 + 100 = 400
     ar._commit_action(state, 3, 100, 5000.0, [], False)
     assert not ar._action_allowed(state, 4, cfg, 1, 9000.0)     # session_chars budget exceeded
+
+
+def test_failure_match_for_missing_module_uses_module_name():
+    note = {
+        "slug": "voxdata-note", "name": "voxdata-note",
+        "description": "ModuleNotFoundError: No module named 'voxdata' when starting train.py from the wrong directory",
+        "body": "Error ModuleNotFoundError: No module named 'voxdata' - run from the repository root.",
+        "failure_recall": True, "failure_codes": [], "failure_triggers": [], "_score": 1.0,
+    }
+    info_bad = ar._failure_info(
+        "python scripts/train.py --config configs/lora.yaml",
+        "Exit code 1\nTraceback (most recent call last):\n  File \"scripts/train.py\", line 5, in <module>\n    import requests\nModuleNotFoundError: No module named 'requests'\n",
+        is_error=True,
+    )
+    assert info_bad and info_bad["missing_module"] == "requests"
+    assert ar._failure_match_ok(note, info_bad["error_signature"], info=info_bad) is False
+    info_ok = ar._failure_info(
+        "python scripts/train.py --config configs/lora.yaml",
+        "Exit code 1\nTraceback (most recent call last):\n  File \"scripts/train.py\", line 5, in <module>\n    import voxdata\nModuleNotFoundError: No module named 'voxdata'\n",
+        is_error=True,
+    )
+    assert info_ok and info_ok["missing_module"] == "voxdata"
+    assert ar._failure_match_ok(note, info_ok["error_signature"], info=info_ok) is True

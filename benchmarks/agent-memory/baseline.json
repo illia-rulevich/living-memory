@@ -1,6 +1,7 @@
 {
   "version": 1,
   "adapter": "plugin",
+  "semantic": false,
   "lanes": {
     "prompt": {
       "positives": 73,
@@ -125,17 +126,15 @@
       "hit@1": 1.0,
       "hit@2": 1.0,
       "mrr": 1.0,
-      "injected_precision": 0.8333,
-      "decision_accuracy": 0.9,
-      "f1": 0.9091,
+      "injected_precision": 1.0,
+      "decision_accuracy": 1.0,
+      "f1": 1.0,
       "zero_hit_rate": 0.0,
-      "neg_fp_rate": 0.2,
-      "injection_rate": 0.6,
-      "returned": 6,
+      "neg_fp_rate": 0.0,
+      "injection_rate": 0.5,
+      "returned": 5,
       "misses": [],
-      "false_positives": [
-        "af-requests"
-      ],
+      "false_positives": [],
       "false_silences": []
     }
   },
@@ -145,13 +144,13 @@
     "hit@1": 0.5714,
     "hit@2": 0.5824,
     "mrr": 0.5769,
-    "injected_precision": 0.806,
-    "decision_accuracy": 0.6767,
-    "f1": 0.6762,
+    "injected_precision": 0.8182,
+    "decision_accuracy": 0.6842,
+    "f1": 0.6805,
     "zero_hit_rate": 0.4176,
-    "neg_fp_rate": 0.0952,
-    "injection_rate": 0.4286,
-    "returned": 67,
+    "neg_fp_rate": 0.0714,
+    "injection_rate": 0.4211,
+    "returned": 66,
     "misses": [
       "p-local-ports",
       "p-integration-db",
@@ -196,8 +195,7 @@
     "false_positives": [
       "n-jwt-revoke",
       "n-http-timeout",
-      "n-requests",
-      "af-requests"
+      "n-requests"
     ],
     "false_silences": [
       "p-local-ports",

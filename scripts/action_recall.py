@@ -81,7 +81,10 @@ TRACEBACK_FRAME_RE = re.compile(r'^\s*File "[^"]+", line \d+, in .+')
 TRACEBACK_FINAL_EXC_RE = re.compile(r'^\s*([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)):\s*\S')
 SQLSTATE_RE = re.compile(r"\b(?:SqlState|SQLSTATE)\s*[:=]\s*([0-9A-Z]{5})\b|\b(2[3-8]|3[DF]|4[02]|[57][0-9])[0-9A-Z]{3}\b")
 EXCEPTION_NAME_RE = re.compile(r"\b[A-Z][A-Za-z0-9_]+(?:Error|Exception)\b|\b[A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)\s*:")
-GENERIC_EXCEPTION_NAMES = {"exception", "error", "postgresexception", "npgsql.postgresexception", "mongoexception"}
+GENERIC_EXCEPTION_NAMES = {
+    "exception", "error", "postgresexception", "npgsql.postgresexception", "mongoexception",
+    "modulenotfounderror", "importerror",
+}
 
 HARNESS_DENIAL_RE = re.compile(
     r"Permission for this action was denied|"
@@ -482,11 +485,19 @@ def _failure_entities(clean_cmd: str, error_sig: str, error_line: str) -> list[s
     ext_rx = re.compile(
         r"(?:[A-Za-z0-9_.\-]+(?:[/\\][A-Za-z0-9_.\-]+)*\.(?:py|csproj|slnx|sln|ps1|sh|js|ts|json|ya?ml|cs|md))\b"
     )
-    for m in ext_rx.finditer(" ".join([str(clean_cmd or ""), str(error_line or "")])):
+    text = " ".join([str(clean_cmd or ""), str(error_sig or ""), str(error_line or "")])
+    for m in ext_rx.finditer(text):
         val = m.group(0).replace("\\", "/").lstrip("./")
         add(val, path_like=True)
         if "/" in val:
             add(val.rsplit("/", 1)[-1], path_like=True)
+    # Module name is the distinguishing entity for missing-module errors
+    # (ModuleNotFoundError: No module named 'requests' must not match a 'voxdata' note).
+    for m in re.finditer(r"No module named\s+['\"]?([A-Za-z0-9_][A-Za-z0-9_.-]*)", text):
+        mod = m.group(1).rstrip(".")
+        add(mod)
+        if "." in mod:
+            add(mod.split(".", 1)[0])
     for m in re.finditer(r"\b[A-Z][A-Za-z0-9_]{7,}\b", str(clean_cmd or "")):
         add(m.group(0))
     return out[:24]
@@ -627,9 +638,18 @@ def _failure_info(cmd: str, response_text: str, is_error=None) -> dict | None:
     clean_cmd = _clean_command(cmd)
     script_paths = _command_script_paths(clean_cmd)
     entities = _failure_entities(clean_cmd, err_sig, err_line)
+    missing_module = ""
+    mm_mod = re.search(r"No module named\s+['\"]?([A-Za-z0-9_][A-Za-z0-9_.-]*)", text)
+    if mm_mod:
+        missing_module = mm_mod.group(1).rstrip(".").lower()
+        mod_root = missing_module.split(".", 1)[0]
+        if mod_root and mod_root not in entities:
+            entities.append(mod_root)
     query_parts = [clip(sanitize_context_text(clean_cmd, 400), 400)]
     if script_paths:
         query_parts.append(" ".join(script_paths))
+    if missing_module:
+        query_parts.append(missing_module)
     query_parts.append(err_sig)
     query = clip(sanitize_context_text(" ".join(x for x in query_parts if x), 700), 700)
     marker_offset = text.find(marker_line[:60]) if marker_line else -1
@@ -645,6 +665,7 @@ def _failure_info(cmd: str, response_text: str, is_error=None) -> dict | None:
         "script_paths": script_paths,
         "entities": entities,
         "codes": codes,
+        "missing_module": missing_module,
         "full_signature": query,
     }
 
@@ -664,6 +685,22 @@ def _failure_match_ok(entry: dict, error_sig: str, command: str = "",
     if slug in META_FAILURE_SLUGS or entry.get("failure_recall") is False:
         return False
     err_text = " ".join([str(error_sig or ""), str(error_line or "")])
+    # Missing-module errors are identified by the missing module name, not by
+    # the generic exception class or by unrelated files in the command line.
+    mod_name = str((info or {}).get("missing_module") or "")
+    if not mod_name:
+        mm = re.search(r"No module named\s+['\"]?([A-Za-z0-9_][A-Za-z0-9_.-]*)", err_text)
+        if mm:
+            mod_name = mm.group(1)
+    if mod_name:
+        mod_root = mod_name.split(".", 1)[0].lower()
+        text = " ".join([
+            str(entry.get("name") or ""),
+            str(entry.get("description") or ""),
+            " ".join(str(x) for x in (entry.get("failure_triggers") or [])),
+            str(entry.get("body") or ""),
+        ]).replace("\\", "/").lower()
+        return mod_root in text
     codes = _extract_failure_codes(err_text)
     if codes and _entry_has_failure_code(entry, codes):
         return True
