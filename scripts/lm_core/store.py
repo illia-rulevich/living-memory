@@ -402,7 +402,17 @@ def write_memory(memory_dir: Path, slug: str, mtype: str, description: str,
         "---\n\n"
         f"{body.rstrip()}\n"
     )
-    path.write_text(content, encoding="utf-8", newline="\n")
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{time.time_ns()}.tmp")
+    try:
+        tmp.write_text(content, encoding="utf-8", newline="\n")
+        if path.exists():
+            return None
+        os.replace(tmp, path)
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
     if add_to_index:
         append_index(memory_dir, slug, title or slug.replace("-", " "), description)
     return path

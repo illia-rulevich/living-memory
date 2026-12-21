@@ -26,6 +26,8 @@ is to save the right things in the right place and in a form that can be found a
   `description`; the description must say **when** to use the skill.
 - **Skill candidates** extracted from finished sessions: `memory/.candidates/skills/`. Review and
   promote good ones, delete rejected ones.
+- **Memory update proposals** (auto-extractor correcting an existing note): `memory/.candidates/memory-updates/<slug>.md`.
+  Review and apply to the real note (or delete); the extractor never overwrites existing memories directly.
 - **Config**: `config.json` in the plugin; per-project override `<project>/.claude/living-memory.json`.
   Env overrides: `LIVING_MEMORY_MODEL`, `LIVING_MEMORY_STATE_DIR`, `LIVING_MEMORY_GLOBAL_DIR`.
 - **State/cache**: `<project-state-dir>` (normally `~/.claude/projects/<project-slug>/.living-memory-state/`):
@@ -111,7 +113,7 @@ reports >200 lines, `/dream` rebuilds it with `memory_core.py reindex` (usage-ra
 - `/living-memory:dream` — process unprocessed transcripts (`dream_sessions.py`), deduplicate/merge
   memory files, update `MEMORY.md`, review recall feedback (`recall_feedback_report.py`), run the hygiene
   audit (`memory_core.py audit`: expired/stale, recalled-but-never-used, near-duplicates, broken
-  `[[links]]`), review skill candidates, audit skills and path triggers (`memory_core.py triggers`).
+  `[[links]]`), review skill/memory-update candidates, audit skills and path triggers (`memory_core.py triggers`).
 - `/living-memory:recall <query>` — search memory (including global) and skills.
 - `/living-memory:search-sessions <query>` — search past Claude Code and OmO session transcripts.
 
@@ -172,6 +174,10 @@ reports >200 lines, `/dream` rebuilds it with `memory_core.py reindex` (usage-ra
   judgements for the same session/outcome are skipped); processed transcripts go to the ledger
   (`reflected_sessions.json`). Auto-extracted `feedback` rules are accepted only with an `evidence`
   quote copied verbatim (>= 6 chars) from a `### User` transcript segment, so pasted third-party text
-  cannot become a standing rule; unverified feedback is rejected.
+  cannot become a standing rule; unverified feedback is rejected. Secrets are redacted from the digest
+  and recall events before the model call, `thinking` blocks are never extracted, and the transcript is
+  passed as untrusted data (prompt-injection hardened); a per-session lock prevents duplicate extractor
+  runs; existing-note corrections become `.candidates/memory-updates/<slug>.md` proposals instead of
+  overwrites; caches (recall index, semantic vectors) are plain JSON, not pickle.
 - There is no idle/scheduled dream: extraction happens on `PreCompact` and `SessionEnd`; `/dream`
   handles unprocessed sessions on demand.

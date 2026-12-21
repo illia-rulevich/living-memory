@@ -408,16 +408,24 @@ STOP_STEMS.update(stem_ru(w) for w in STOPWORDS if CYRILLIC_RE.search(w))
 STOP_STEMS.update(w for w in STOPWORDS if len(w) >= 2)
 
 
+def redact_secrets(text: str) -> str:
+    """Redact password/token/URL-credential patterns without truncating the text."""
+    s = str(text or "")
+    s = re.sub(r"(?i)\b([A-Za-z0-9_]*(?:password|passwd|pwd|secret|token|api[_-]?key)[A-Za-z0-9_]*)\s*[:=]\s*\S+", r"\1=[redacted]", s)
+    s = re.sub(r"://[^/\s:@]+:[^/\s@]+@", "://[redacted]@", s)
+    s = re.sub(r"(?i)\bBearer\s+[A-Za-z0-9._\-]{12,}", "Bearer [redacted]", s)
+    s = re.sub(r"\b(?:sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[A-Z0-9]{16})\b", "[redacted]", s)
+    s = re.sub(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b", "[redacted-jwt]", s)
+    return s
+
+
 def sanitize_context_text(text: str, limit: int = 400) -> str:
     """Make memory text safe/neutral for injection (strip reminder-like tags, secrets, controls)."""
     s = str(text or "")
     s = re.sub(r"\x1b\[[0-9;]*m", "", s)
     s = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", " ", s)
     s = re.sub(r"</?\s*system[-_ ]?reminder[^>]*>", "", s, flags=re.IGNORECASE)
-    s = re.sub(r"(?i)\b([A-Za-z0-9_]*(?:password|passwd|pwd|secret|token|api[_-]?key)[A-Za-z0-9_]*)\s*[:=]\s*\S+", r"\1=[redacted]", s)
-    s = re.sub(r"://[^/\s:@]+:[^/\s@]+@", "://[redacted]@", s)
-    s = re.sub(r"(?i)\bBearer\s+[A-Za-z0-9._\-]{12,}", "Bearer [redacted]", s)
-    s = re.sub(r"\b(?:sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[A-Z0-9]{16})\b", "[redacted]", s)
+    s = redact_secrets(s)
     return s[:limit].strip()
 
 

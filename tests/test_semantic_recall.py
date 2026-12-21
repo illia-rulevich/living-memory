@@ -84,7 +84,7 @@ def test_semantic_candidates_filter_rank_and_cache(env, monkeypatch, tmp_path):
                    "The vault phrase is hiddenword-88, updated body.")
     sr.semantic_candidates("расскажи загадку", env.memory_dir, cfg, env.state_dir)
     assert len(FakeTextEmbedding.calls) == 7
-    assert list(env.state_dir.glob("embed-cache-*.pkl"))
+    assert list(env.state_dir.glob("embed-cache-*.json"))
 
 
 def test_semantic_threshold_and_missing_dependency(env, monkeypatch, tmp_path):
@@ -130,7 +130,7 @@ def test_user_prompt_submit_adds_one_semantic_memory(env, monkeypatch, tmp_path)
     assert "hidden-note" in ctx
     rec = env.feedback_records()[-1]
     assert rec["hits"] and rec["hits"][0]["slug"] == "hidden-note"
-    assert list(env.state_dir.glob("embed-cache-*.pkl"))
+    assert list(env.state_dir.glob("embed-cache-*.json"))
     # repeated identical prompt is deduped by recall state
     again = env.hook_json("user_prompt_submit.py", env.event(prompt="Расскажи загадку"), extra_env=extra)
     assert again == {}

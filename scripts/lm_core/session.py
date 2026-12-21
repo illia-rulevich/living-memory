@@ -6,8 +6,11 @@ import os
 import re
 import subprocess
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
+
+from recall_text import redact_secrets
 
 from .config import *
 from .store import *
@@ -16,6 +19,22 @@ from .feedback import append_recall_feedback, recall_feedback_path
 
 # --------------------------------------------------------------------------
 # transcript analysis
+
+def _is_memory_path(normalized_path: str) -> bool:
+    """True for project memory files and the global living-memory directory."""
+    p = normalized_path.replace("\\", "/").lower()
+    if "/memory/" in p:
+        return True
+    if "/living-memory/global/" in p:
+        return True
+    try:
+        gdir = str(global_memory_dir()).replace("\\", "/").lower().rstrip("/") + "/"
+        if gdir != "/" and p.startswith(gdir):
+            return True
+    except Exception:
+        pass
+    return False
+
 
 def analyze_transcript(path: Path | None) -> tuple[dict, str]:
     stats = {
@@ -63,7 +82,7 @@ def analyze_transcript(path: Path | None) -> tuple[dict, str]:
                 if text.startswith(("<local-command", "<command-name>", "<system-reminder>", "<ide_opened_file>")):
                     continue
                 stats["user_prompts"] += 1
-                segments.append(("User", clip(text, 3000)))
+                segments.append(("User", clip(redact_secrets(text), 3000)))
 
             elif typ == "assistant":
                 blocks = []
@@ -87,17 +106,17 @@ def analyze_transcript(path: Path | None) -> tuple[dict, str]:
                         cmd = str(inp.get("command") or "").replace("\n", " ")[:160]
                         if name in ("Write", "Edit", "MultiEdit", "NotebookEdit") and fp:
                             p = fp.replace("\\", "/").lower()
-                            if "/memory/" in p:
+                            if _is_memory_path(p):
                                 stats["memory_writes"] += 1
                             if "/skills/" in p:
                                 stats["skill_writes"] += 1
                         brief = f"{name}({fp or cmd})" if (fp or cmd) else name
-                        tools.append(clip(brief, 200))
+                        tools.append(clip(redact_secrets(brief), 200))
                 atext = "\n".join(t for t in texts if t.strip()).strip()
                 if atext or tools:
                     stats["assistant_turns"] += 1
                 if atext:
-                    segments.append(("Assistant", clip(atext, 2500)))
+                    segments.append(("Assistant", clip(redact_secrets(atext), 2500)))
                 if tools:
                     segments.append(("Tools used", clip(", ".join(tools[:30]), 1500)))
 
@@ -114,7 +133,7 @@ def analyze_transcript(path: Path | None) -> tuple[dict, str]:
             tail.append(p)
             size += len(p)
         digest = first + "\n...[earlier conversation truncated]...\n" + "".join(reversed(tail))
-    return stats, digest
+    return stats, redact_secrets(digest)
 
 
 # --------------------------------------------------------------------------
@@ -218,7 +237,7 @@ def extract_recall_events(path: Path | None, max_events: int | None = None) -> l
                 text = _user_prompt_text(obj)
                 if not text:
                     continue
-                current_prompt = clip(text, 600)
+                current_prompt = clip(redact_secrets(text), 600)
                 active = None
                 followup_parts = []
                 continue
@@ -265,21 +284,17 @@ def extract_recall_events(path: Path | None, max_events: int | None = None) -> l
                 for b in blocks:
                     if not isinstance(b, dict):
                         continue
-                    if b.get("type") == "thinking":
-                        t = str(b.get("thinking") or "").strip()
-                        if t:
-                            collected.append("Thinking: " + clip(t, 700))
-                    elif b.get("type") == "text":
+                    if b.get("type") == "text":
                         t = str(b.get("text") or "").strip()
                         if t:
-                            collected.append("Assistant: " + clip(t, 800))
+                            collected.append("Assistant: " + clip(redact_secrets(t), 800))
                     elif b.get("type") == "tool_use":
                         name = str(b.get("name") or "")
                         inp = b.get("input") if isinstance(b.get("input"), dict) else {}
                         detail = str(
                             inp.get("file_path") or inp.get("path") or inp.get("command") or ""
                         ).replace("\n", " ")
-                        collected.append(f"Tool: {name}({clip(detail, 160)})")
+                        collected.append(f"Tool: {name}({clip(redact_secrets(detail), 160)})")
                 if collected and active is not None:
                     followup_parts.extend(collected)
                     active["followup"] = clip(" | ".join(followup_parts), 1500)
@@ -419,7 +434,7 @@ def save_session_ledger(ctx: Ctx, data: dict) -> None:
     try:
         ctx.state_dir.mkdir(parents=True, exist_ok=True)
         p = ledger_file(ctx)
-        tmp = p.with_suffix(".tmp")
+        tmp = p.with_name(f"{p.name}.{os.getpid()}.{time.time_ns()}.tmp")
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
         os.replace(tmp, p)
     except Exception:

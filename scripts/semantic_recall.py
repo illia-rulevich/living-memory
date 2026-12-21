@@ -17,7 +17,6 @@ import hashlib
 import http.client
 import json
 import os
-import pickle
 import subprocess
 import sys
 import time
@@ -282,15 +281,22 @@ def ensure_daemon(cfg: dict, state_dir: Path) -> bool:
 
 def _cache_path(memory_dir: Path, state_dir: Path, model_name: str) -> Path:
     tag = hashlib.sha1(model_name.encode("utf-8")).hexdigest()[:8]
-    return Path(state_dir) / f"embed-cache-{tag}.pkl"
+    return Path(state_dir) / f"embed-cache-{tag}.json"
 
 
 def _load_cache(path: Path, model_name: str) -> dict:
     try:
         if path.exists():
-            with open(path, "rb") as f:
-                data = pickle.load(f)
+            data = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(data, dict) and data.get("model") == model_name and isinstance(data.get("items"), dict):
+                try:
+                    import numpy as np
+                except Exception:
+                    np = None
+                if np is not None:
+                    for rec in data["items"].values():
+                        if isinstance(rec, dict) and isinstance(rec.get("vec"), list):
+                            rec["vec"] = np.asarray(rec["vec"], dtype=np.float32)
                 return data
     except Exception:
         pass
@@ -300,12 +306,24 @@ def _load_cache(path: Path, model_name: str) -> dict:
 def _save_cache(path: Path, data: dict) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
+        payload = dict(data)
+        serial_items = {}
+        for key, rec in (data.get("items") or {}).items():
+            if isinstance(rec, dict):
+                rec2 = dict(rec)
+                vec = rec2.get("vec")
+                if hasattr(vec, "tolist"):
+                    rec2["vec"] = vec.tolist()
+                serial_items[key] = rec2
+        payload["items"] = serial_items
         tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-        with open(tmp, "wb") as f:
-            pickle.dump(data, f, protocol=4)
+        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
         os.replace(tmp, path)
     except Exception:
-        pass
+        try:
+            tmp.unlink(missing_ok=True)
+        except Exception:
+            pass
 
 
 def _candidate_entries(memory_dir: Path) -> list[dict]:

@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 import memory_core as mc
+from conftest import assistant_msg, user_msg
 
 BASE_CFG = dict(mc.DEFAULT_CONFIG, recall_index_cache=False)
 
@@ -625,3 +626,28 @@ def test_skill_gate_multi_term_head_match_with_only_common_terms(env):
     assert mc.search_skills("alpha beta", env.project, limit=5, cfg=cfg, state_dir=env.state_dir) == []
     res = mc.search_skills("alpha beta gamma", env.project, limit=5, cfg=cfg, state_dir=env.state_dir)
     assert [r["slug"] for r in res] == ["target"]
+
+
+def test_analyze_transcript_counts_global_memory_writes(env, monkeypatch):
+    monkeypatch.setenv("LIVING_MEMORY_GLOBAL_DIR", str(env.global_dir))
+    env.write_transcript([
+        user_msg("запиши глобальное правило"),
+        assistant_msg("Записываю. " * 30, [
+            {"name": "Write", "input": {"file_path": str(env.global_dir / "global-rule.md")}},
+            {"name": "Edit", "input": {"file_path": str(env.memory_dir / "project-note.md")}},
+        ]),
+    ])
+    stats, _digest = mc.analyze_transcript(env.transcript)
+    assert stats["memory_writes"] == 2
+
+
+def test_recall_index_cache_is_json_and_round_trips(env):
+    env.add_memory("lora-rank-collapse", "LoRA rank collapse diagnostics", "rank collapse body")
+    cfg = dict(mc.DEFAULT_CONFIG)
+    idx1 = mc._load_memory_index(env.memory_dir, env.state_dir, cfg)
+    files = list(env.state_dir.glob("recall-index-mem-*.json"))
+    assert files and not list(env.state_dir.glob("recall-index-mem-*.pkl"))
+    idx2 = mc._load_memory_index(env.memory_dir, env.state_dir, cfg)
+    assert idx2["N"] == idx1["N"] and idx2["df"] == idx1["df"]
+    res = mc._rank_index(idx2, "lora rank collapse", cfg, "memory")
+    assert res and res[0]["item"]["slug"] == "lora-rank-collapse"

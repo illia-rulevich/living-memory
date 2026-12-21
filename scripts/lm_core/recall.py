@@ -6,7 +6,6 @@ import hashlib
 import json
 import math
 import os
-import pickle
 import re
 from pathlib import Path
 
@@ -29,8 +28,8 @@ WORD_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_\-./]*|[А-Яа-яЁё]{3,}")
 BM25_K1 = 1.5
 BM25_FIELD_B = {"title": 0.4, "desc": 0.4, "body": 0.4}
 BM25_FIELD_W = {"title": 3.0, "desc": 2.5, "body": 1.0}
-RECALL_INDEX_MEM_FILENAME = "recall-index-mem-v2.pkl"
-RECALL_INDEX_SKILLS_FILENAME = "recall-index-skills-v2.pkl"
+RECALL_INDEX_MEM_FILENAME = "recall-index-mem-v2.json"
+RECALL_INDEX_SKILLS_FILENAME = "recall-index-skills-v2.json"
 
 
 def tokenize(text: str) -> list[str]:
@@ -252,12 +251,12 @@ def _build_skills_index(project_root: Path) -> dict:
     return _build_bm25_index(specs)
 
 
-def _read_pickle(path: Path) -> dict | None:
+def _read_json_cache(path: Path) -> dict | None:
+    """Load a cache file as plain JSON (never pickle: state dirs may be shared/untrusted)."""
     try:
         if not path.exists():
             return None
-        with open(path, "rb") as f:
-            data = pickle.load(f)
+        data = json.loads(path.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else None
     except Exception:
         return None
@@ -281,7 +280,8 @@ def _save_memory_index(memory_dir: Path, state_dir: Path, idx: dict, fp: str) ->
     try:
         state_dir.mkdir(parents=True, exist_ok=True)
         payload = {"version": RECALL_INDEX_VERSION, "fingerprint": fp, **idx}
-        _atomic_write_bytes(state_dir / RECALL_INDEX_MEM_FILENAME, pickle.dumps(payload, protocol=4))
+        _atomic_write_bytes(state_dir / RECALL_INDEX_MEM_FILENAME,
+                            json.dumps(payload, ensure_ascii=False).encode("utf-8"))
         triggers = {
             "version": 1,
             "fingerprint": fp,
@@ -300,7 +300,7 @@ def _load_memory_index(memory_dir: Path, state_dir: Path | None, cfg: dict) -> d
     fp = _memory_corpus_fingerprint(memory_dir)
     cache_path = state_dir / RECALL_INDEX_MEM_FILENAME
     if cfg.get("recall_index_cache", True):
-        cached = _read_pickle(cache_path)
+        cached = _read_json_cache(cache_path)
         if cached and cached.get("version") == RECALL_INDEX_VERSION and cached.get("fingerprint") == fp:
             return cached
     idx = _build_memory_index(memory_dir)
@@ -314,7 +314,7 @@ def _load_skills_index(project_root: Path, state_dir: Path | None, cfg: dict) ->
     fp = _skills_corpus_fingerprint(project_root)
     cache_path = state_dir / RECALL_INDEX_SKILLS_FILENAME
     if cfg.get("recall_index_cache", True):
-        cached = _read_pickle(cache_path)
+        cached = _read_json_cache(cache_path)
         if cached and cached.get("version") == RECALL_INDEX_VERSION and cached.get("fingerprint") == fp:
             return cached
     idx = _build_skills_index(project_root)
@@ -322,7 +322,8 @@ def _load_skills_index(project_root: Path, state_dir: Path | None, cfg: dict) ->
         try:
             state_dir.mkdir(parents=True, exist_ok=True)
             payload = {"version": RECALL_INDEX_VERSION, "fingerprint": fp, **idx}
-            _atomic_write_bytes(state_dir / RECALL_INDEX_SKILLS_FILENAME, pickle.dumps(payload, protocol=4))
+            _atomic_write_bytes(state_dir / RECALL_INDEX_SKILLS_FILENAME,
+                                json.dumps(payload, ensure_ascii=False).encode("utf-8"))
         except Exception:
             pass
     return idx

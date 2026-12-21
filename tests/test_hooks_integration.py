@@ -534,3 +534,34 @@ def test_stop_pending_disabled_falls_back_to_block(env):
     env.project_config({"stop_pending_reminder": False})
     out = env.hook_json("stop.py", env.event(stop_hook_active=False))
     assert out.get("decision") == "block"
+
+
+def test_stop_allows_when_global_memory_written(env):
+    substantive_transcript(env, extra_assistant_writes=[
+        {"name": "Write", "input": {"file_path": str(env.global_dir / "global-rule.md")}},
+    ])
+    assert env.hook_json("stop.py", env.event(stop_hook_active=False)) == {}
+
+
+def test_extractor_lock_prevents_duplicate_run_and_is_released(env, fake_claude):
+    _extraction_transcript(env)
+    fake_claude.set_result({
+        "memories": [{"slug": "locked-fact", "title": "Locked fact", "type": "project",
+                      "description": "Extracted under lock", "body": "Body."}],
+        "skills": [], "recall_feedback": [],
+    })
+    env.state_dir.mkdir(parents=True, exist_ok=True)
+    lock = env.state_dir / f"extract-{env.session_id}.lock"
+    lock.write_text("12345", encoding="utf-8")
+    extra = fake_claude.env_extra()
+    cmd = [sys.executable, str(SCRIPTS / "reflect_bg.py"), env.session_id, str(env.transcript), str(env.project)]
+    p = env.run_hook("reflect_bg.py", None, extra_env=extra) if False else subprocess.run(
+        cmd, capture_output=True, text=True, env=env.env(extra), timeout=30)
+    assert p.returncode == 0, p.stderr
+    assert not fake_claude.log_file.exists()
+    assert not (env.memory_dir / "locked-fact.md").exists()
+    lock.unlink()
+    p2 = subprocess.run(cmd, capture_output=True, text=True, env=env.env(extra), timeout=30)
+    assert p2.returncode == 0, p2.stderr
+    assert (env.memory_dir / "locked-fact.md").exists()
+    assert not lock.exists()

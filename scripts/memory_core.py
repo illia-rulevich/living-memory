@@ -34,6 +34,7 @@ from lm_core.recall import (
 from lm_core.feedback import *
 from lm_core.session import *
 from lm_core.audit import *
+from recall_text import redact_secrets
 
 
 # --------------------------------------------------------------------------
