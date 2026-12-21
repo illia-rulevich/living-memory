@@ -151,10 +151,15 @@ class PluginAdapter:
                 import semantic_recall as sr
                 max_add = max(0, int(self.cfg.get("recall_semantic_max_add", 1)))
                 if max_add > 0:
-                    cands = sr.semantic_candidates(query, self.memory_dir, self.cfg, self.state_dir, top_k=5)
+                    scores: dict = {}
+                    cands = sr.semantic_candidates(query, self.memory_dir, self.cfg, self.state_dir,
+                                                  top_k=5, scores_out=scores)
                     top = next((str(c.get("slug") or "") for c in cands if c.get("slug")), "")
                     if top and top not in seen:
                         out = ([top] + out[:max(0, self._limit - 1)])[:self._limit]
+                    gate_cos = float(self.cfg.get("recall_semantic_gate_cos", 0.45))
+                    if scores and gate_cos > 0:
+                        out = [x for x in out if scores.get(x, 0.0) >= gate_cos]
             except Exception:
                 pass
         return out

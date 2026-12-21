@@ -53,8 +53,9 @@ defaults calibrated on ~80 notes behave consistently on smaller and larger memor
 Optional semantic recall (`recall_semantic_mode: auto`, `recall_semantic_min_cos: 0.52`) activates when
 `pip install fastembed` is available in the Python that runs the hooks: a multilingual embedding model
 (default `Qwen/Qwen3-Embedding-0.6B-Q`, query instruction prefix applied automatically) adds/reorders
-a paraphrase/cross-lingual match when its cosine is above the threshold; otherwise the plugin
-stays lexical and stdlib-only. The model is cached in `~/.claude/living-memory/models`
+a paraphrase/cross-lingual match when its cosine is above `recall_semantic_min_cos` (0.52) and gates
+out lexical hits with cosine below `recall_semantic_gate_cos` (0.45); otherwise the plugin stays
+lexical and stdlib-only. The model is cached in `~/.claude/living-memory/models`
 (`LIVING_MEMORY_MODEL_DIR`), note vectors in the project state dir (incremental, built in the
 background on cold start; a 2000-note cold build takes minutes and the model is ~1.1 GB). To avoid reloading the model in every fresh hook process, queries use a
 local long-lived daemon (`embed_daemon.py`, 127.0.0.1, status file in the state dir, idle exit after

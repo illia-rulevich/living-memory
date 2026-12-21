@@ -178,6 +178,7 @@ def test_user_prompt_submit_semantic_top_reranks_lexical(env, tmp_path):
         "        for t in texts:\n"
         "            low = str(t).lower()\n"
         "            if 'magnet' in low or 'querymarker' in low: v = [1.0, 0.0, 0.0]\n"
+        "            elif 'alpha flag' in low: v = [0.8, 0.6, 0.0]\n"
         "            else: v = [0.0, 0.0, 1.0]\n"
         "            yield np.asarray(v, dtype=np.float32)\n",
         encoding="utf-8",
@@ -191,3 +192,30 @@ def test_user_prompt_submit_semantic_top_reranks_lexical(env, tmp_path):
     ctx = out["hookSpecificOutput"]["additionalContext"]
     assert "semantic-b" in ctx and "lexical-a" in ctx
     assert ctx.index("semantic-b") < ctx.index("lexical-a")
+
+
+def test_user_prompt_submit_semantic_gate_drops_far_lexical_hit(env, tmp_path):
+    pytest.importorskip("numpy")
+    fake_lib = tmp_path / "fake_lib"
+    fake_lib.mkdir()
+    (fake_lib / "fastembed.py").write_text(
+        "import numpy as np\n"
+        "class TextEmbedding:\n"
+        "    def __init__(self, model_name=None, cache_dir=None): pass\n"
+        "    def embed(self, texts, batch_size=32):\n"
+        "        for t in texts:\n"
+        "            low = str(t).lower()\n"
+        "            if 'magnet' in low or 'querymarker' in low: v = [1.0, 0.0, 0.0]\n"
+        "            else: v = [0.0, 0.0, 1.0]\n"
+        "            yield np.asarray(v, dtype=np.float32)\n",
+        encoding="utf-8",
+    )
+    env.add_memory("lexical-a", "QZ123 config flag", "Flag details.")
+    env.add_memory("semantic-c", "Vault phrase", "The magnet phrase lives here.")
+    import numpy as _np
+    np_site = os.path.dirname(os.path.dirname(_np.__file__))
+    extra = {"PYTHONPATH": os.pathsep.join([str(fake_lib), np_site])}
+    out = env.hook_json("user_prompt_submit.py", env.event(prompt="QZ123 querymarker"), extra_env=extra)
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert "semantic-c" in ctx
+    assert "lexical-a" not in ctx  # cosine 0 < recall_semantic_gate_cos

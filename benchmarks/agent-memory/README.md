@@ -57,7 +57,8 @@ inputs/outputs; they never inspect scoring internals, stopword lists, regexes or
 
 `--semantic` makes the plugin adapter mirror the prompt hook's optional semantic add-on
 (`search_memory` → semantic top-1 via `semantic_candidates`, cosine >= `recall_semantic_min_cos`
-default 0.52, prepended when it is not already in the lexical list; in-process embedding, no daemon).
+default 0.52, prepended when it is not already in the lexical list; any returned note with cosine
+below `recall_semantic_gate_cos` 0.45 is dropped; in-process embedding, no daemon).
 The default model is `Qwen/Qwen3-Embedding-0.6B-Q` with its query instruction prefix (`semantic_recall.query_input`);
 model loading takes a few seconds and the cold note-vector build for a 2000-note corpus takes minutes
 (background in production). It needs a Python with `fastembed` installed and a cached/loadable model;
@@ -92,18 +93,21 @@ path/failure unchanged):
 
 | lane | hit@1 | hit@2 | MRR | prec_inj | dec_acc | F1 | zero_hit | neg_fp |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| prompt | 0.699 | 0.726 | 0.712 | 0.794 | 0.752 | 0.758 | 0.274 | 0.125 |
-| all | 0.758 | 0.780 | 0.769 | 0.837 | 0.804 | 0.808 | 0.220 | 0.095 |
+| prompt | 0.699 | 0.726 | 0.712 | 0.844 | 0.762 | 0.780 | 0.274 | 0.094 |
+| all | 0.758 | 0.780 | 0.769 | 0.878 | 0.812 | 0.826 | 0.220 | 0.071 |
 
-Lexical vs semantic (all lanes): hit@1 .571→.758, dec_acc .684→.804, F1 .680→.808, zero_hit
-.418→.220, neg_fp .071→.095; precision .818→.837.
+Lexical vs semantic (all lanes): hit@1 .571→.758, dec_acc .684→.812, F1 .680→.826, zero_hit
+.418→.220, neg_fp .071 unchanged; precision .818→.878.
 
 On the private OmO set (2120 notes) we built a fair holdout of 240 prompts whose judged candidate pool
 is the union of top candidates from BM25 + MiniLM + Qwen + mpnet + Potion + random notes (judge: haiku,
 grades 0/1/2). With that expanded pool, Qwen3 outperforms MiniLM on pure ranking (holdout direct
-top-1 .532 vs .338, helpful .789 vs .599). Plugin policy at cos 0.52 (semantic-first rerank) gave:
-helpful hit@1 .698, hit@2 .706, F1 .781, neg_fp 0; strict direct hit@1 .502, hit@2 .559,
-F1 .581, neg_fp .182.
+top-1 .532 vs .338, helpful .789 vs .599). Plugin policy at cos 0.52 (semantic-first rerank) + a semantic cosine gate on
+returned notes (`recall_semantic_gate_cos` 0.45) gave: helpful hit@1 .693, hit@2 .698, F1 .779,
+neg_fp 0; strict direct hit@1 .498, hit@2 .541, F1 .579, neg_fp .182. On a private negative suite
+(134 off-domain / other-project prompts, balanced with 240 positives in fair holdout), the gate cut
+negative-suite false positives from .291 (semfirst .52 without gate) / .239 (lexical) to .127, while
+keeping positive F1 virtually unchanged.
 Earlier MiniLM/blind numbers built on MiniLM-selected candidate pools were biased toward MiniLM;
 those benches are kept as development sets, not for model selection.
 

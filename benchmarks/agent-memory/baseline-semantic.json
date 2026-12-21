@@ -10,13 +10,13 @@
       "hit@1": 0.6986,
       "hit@2": 0.726,
       "mrr": 0.7123,
-      "injected_precision": 0.7941,
-      "decision_accuracy": 0.7524,
-      "f1": 0.7585,
+      "injected_precision": 0.8438,
+      "decision_accuracy": 0.7619,
+      "f1": 0.7805,
       "zero_hit_rate": 0.274,
-      "neg_fp_rate": 0.125,
-      "injection_rate": 0.5429,
-      "returned": 68,
+      "neg_fp_rate": 0.0938,
+      "injection_rate": 0.5333,
+      "returned": 64,
       "misses": [
         "p-feature-flag",
         "p-hangfire",
@@ -44,7 +44,6 @@
       "false_positives": [
         "n-jwt-revoke",
         "n-redis-cluster",
-        "n-http-timeout",
         "n-requests"
       ],
       "false_silences": [
@@ -111,13 +110,13 @@
     "hit@1": 0.7582,
     "hit@2": 0.7802,
     "mrr": 0.7692,
-    "injected_precision": 0.8372,
-    "decision_accuracy": 0.8045,
-    "f1": 0.8077,
+    "injected_precision": 0.878,
+    "decision_accuracy": 0.812,
+    "f1": 0.8262,
     "zero_hit_rate": 0.2198,
-    "neg_fp_rate": 0.0952,
-    "injection_rate": 0.5639,
-    "returned": 86,
+    "neg_fp_rate": 0.0714,
+    "injection_rate": 0.5564,
+    "returned": 82,
     "misses": [
       "p-feature-flag",
       "p-hangfire",
@@ -145,7 +144,6 @@
     "false_positives": [
       "n-jwt-revoke",
       "n-redis-cluster",
-      "n-http-timeout",
       "n-requests"
     ],
     "false_silences": [

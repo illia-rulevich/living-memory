@@ -65,7 +65,9 @@ def main() -> int:
             from semantic_recall import semantic_candidates
             max_add = max(0, int(cfg.get("recall_semantic_max_add", 1)))
             if max_add > 0:
-                cands = semantic_candidates(prompt, ctx.memory_dir, cfg, ctx.state_dir, top_k=5)
+                scores: dict = {}
+                cands = semantic_candidates(prompt, ctx.memory_dir, cfg, ctx.state_dir,
+                                            top_k=5, scores_out=scores)
                 seen = {m["slug"] for m in memories}
                 top = None
                 for c in cands:
@@ -80,6 +82,13 @@ def main() -> int:
                     break
                 if top is not None and top["slug"] not in seen:
                     memories = ([top] + memories[:max(0, limit - 1)])[:limit]
+                # Drop lexical hits that are semantically far from the query:
+                # off-domain prompts that merely share generic tokens otherwise
+                # inject plausible-looking noise.
+                gate_cos = float(cfg.get("recall_semantic_gate_cos", 0.45))
+                if scores and gate_cos > 0:
+                    memories = [m for m in memories
+                                if scores.get(m.get("slug"), 0.0) >= gate_cos]
         except Exception as exc:
             ctx.log(f"user_prompt_submit semantic error: {exc!r}")
 

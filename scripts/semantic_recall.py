@@ -509,8 +509,12 @@ def prewarm_async(memory_dir: Path, cfg: dict, state_dir: Path) -> bool:
 
 
 def semantic_candidates(query: str, memory_dir: Path, cfg: dict, state_dir: Path,
-                        top_k: int = 5) -> list[dict]:
-    """Return memory entries whose embedding cosine with `query` >= recall_semantic_min_cos."""
+                        top_k: int = 5, scores_out: dict | None = None) -> list[dict]:
+    """Return memory entries whose embedding cosine with `query` >= recall_semantic_min_cos.
+
+    If `scores_out` is a dict it is filled with slug -> cosine for every cached
+    note, so callers can gate lexical hits with the same query embedding.
+    """
     if not query or not str(query).strip() or not semantic_enabled(cfg):
         return []
     try:
@@ -562,6 +566,8 @@ def semantic_candidates(query: str, memory_dir: Path, cfg: dict, state_dir: Path
             if getattr(vec, "shape", (0,))[0] != qvec.shape[0]:
                 continue
             cos = float(np.dot(vec, qvec))
+            if scores_out is not None:
+                scores_out[e["slug"]] = cos
             if cos >= min_cos:
                 seen_slugs.add(e["slug"])
                 scored.append((cos, e))
