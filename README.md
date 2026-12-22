@@ -25,6 +25,10 @@ and background extraction of durable facts and skill candidates at session end.
   Recall/semantic caches are JSON (no pickle).
 - **Audit** (`memory_core.py audit`, used by `/dream`): expired/stale notes (`expires:`/`verified:`),
   recalled-but-never-used notes, near-duplicates, broken `[[links]]`.
+- **Recall utility**: SessionEnd judgements include counterfactual `marginal`
+  (`essential|helpful|redundant|harmful`) and `knowable_without_recall` fields;
+  `recall_feedback_report.py` reports shrinkage-smoothed used/marginal rates and injected-token cost,
+  and `recall_reassess.py` backfills those fields over historical sessions in the background.
 - **Doctor** (`memory_core.py doctor [--json]`): paths, config drift vs defaults, fastembed/model/daemon
   status, memory/injection/feedback/session counters, and recent hook errors from `events.jsonl`.
 
@@ -58,10 +62,12 @@ out lexical hits with cosine below `recall_semantic_gate_cos` (0.45); otherwise 
 lexical and stdlib-only. The model is cached in `~/.claude/living-memory/models`
 (`LIVING_MEMORY_MODEL_DIR`), note vectors in the project state dir (incremental, built in the
 background on cold start; a 2000-note cold build takes minutes and the model is ~1.1 GB). To avoid reloading the model in every fresh hook process, queries use a
-local long-lived daemon (`embed_daemon.py`, 127.0.0.1, status file in the state dir, idle exit after
-`recall_semantic_daemon_idle_seconds` = 3600 s); it is started at SessionStart or lazily on the first
-semantic prompt, and a hook falls back to direct in-process embedding if the daemon is unavailable.
-Set `recall_semantic_daemon: false` or `LIVING_MEMORY_EMBED_DAEMON=0` to disable it.
+local long-lived daemon (`embed_daemon.py`, 127.0.0.1, shared machine-wide in
+`~/.claude/living-memory/daemon` — one loaded model serves every project, override with
+`LIVING_MEMORY_DAEMON_DIR`; idle exit after `recall_semantic_daemon_idle_seconds` = 3600 s); it is
+started at SessionStart or lazily on the first semantic prompt, and a hook falls back to direct
+in-process embedding if the daemon is unavailable. Set `recall_semantic_daemon: false` or
+`LIVING_MEMORY_EMBED_DAEMON=0` to disable it.
 
 ## Code layout
 

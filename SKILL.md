@@ -32,12 +32,16 @@ is to save the right things in the right place and in a form that can be found a
   Standing rules reach SessionStart with "follow them", so auto-extracted feedback is never active until reviewed
   and promoted to `memory/<slug>.md` (the main agent can still write feedback directly during a session).
 - **Config**: `config.json` in the plugin; per-project override `<project>/.claude/living-memory.json`.
-  Env overrides: `LIVING_MEMORY_MODEL`, `LIVING_MEMORY_STATE_DIR`, `LIVING_MEMORY_GLOBAL_DIR`.
+  Env overrides: `LIVING_MEMORY_MODEL`, `LIVING_MEMORY_STATE_DIR`, `LIVING_MEMORY_GLOBAL_DIR`,
+  `LIVING_MEMORY_DAEMON_DIR`.
 - **State/cache**: `<project-state-dir>` (normally `~/.claude/projects/<project-slug>/.living-memory-state/`):
   BM25F indices (`recall-index-mem-v2.json`, `recall-index-skills-v2.json`), `recall-triggers-v1.json`,
   per-session recall state, `recall-injections.jsonl` (structured ground truth: rendered_sha, lane/trigger,
   hits with score/rank/excerpt_sha/chars), `recall-feedback.jsonl` (recall hits + `used|ignored|misleading`
-  judgements logged at session end; consumed by `/living-memory:dream` and `scripts/recall_feedback_report.py`),
+  judgements with counterfactual `marginal: essential|helpful|redundant|harmful`, `knowable_without_recall`,
+  evidence and suggestion, logged at session end; consumed by `/living-memory:dream` and
+  `scripts/recall_feedback_report.py`; reassessment records carry `reassess: true` and the latest judgement
+  per session/query/entry wins),
   `events.jsonl` (structured hook errors), `reflected_sessions.json` (extraction ledger).
 
 ## Routing: where does this belong?
@@ -85,14 +89,33 @@ reports >200 lines, `/dream` rebuilds it with `memory_core.py reindex` (usage-ra
   error codes, file names).
   Bad: `"Важные заметки по проекту"`.
   Good: `"LoRA rank collapse: rank-1 truncation reproduces the failure; direction and norm matter, not rank"`.
-- **`triggers: [word, word]`** — extra search keywords/aliases (e.g. Russian terms for an English note)
-  appended to the description at index time. The cheapest fix for a recall miss.
+- **Precision first: avoid generic retrieval keys.** `description`/`triggers` are matched against every
+  prompt; a common word that also appears in the body or ordinary work talk (e.g. `проверка`,
+  `просмотр`, `сообщение`, `вопрос`, `план`, `константы`, `сессия`, `текущий`, `прошлый`,
+  `возвращает`, `находит`, `харнес`) pulls the note into unrelated sessions and comes back as
+  `redundant` in recall feedback. Use distinctive domain nouns and exact identifiers; put only precise
+  aliases in `triggers` — never generic single words or phrases like `первичная проверка`.
+- **Body is searchable too (BM25F 1×).** A large reference map can pass the recall gate on incidental
+  body terms even with a clean description (gate: ≥3 matched terms and ≥2 rare body terms). Keep notes
+  short and split big topics; for broad maps that aren't needed on every mention, consider
+  `auto_recall: false` (manual `/recall` only) rather than relying on description edits alone; keep
+  specific `paths:`/`triggers:` for deterministic action recall where possible.
+- **Verify recall before finishing.** After writing/updating a note run
+  `python3 scripts/memory_core.py search "<prompt>"` on 2–3 real domain prompts that SHOULD recall it
+  and 2–3 routine prompts that must NOT; remove generic words until only true queries hit. For
+  existing notes, read the logged `evidence`/`suggestion` for repeatedly `redundant` recalls in
+  `recall_feedback_report.py` (no need to rerun the judge) and re-check those noisy prompts.
+- **`triggers: [word, word]`** — precise extra search keywords/aliases (e.g. Russian terms for an
+  English note, product or symbol names) appended to the description at index time. The cheapest fix
+  for a recall miss; never add a generic word or verb as a trigger.
 - **`paths: [src/orders/OrderService.cs, src/billing/**]`** — narrow project-relative globs; action
   recall fires when the agent reads/edits a matching non-doc file. Validate with
   `python3 scripts/memory_core.py triggers` (reports `STALE`/`DIRS` globs).
 - **`failure_codes: [CS0234]`, `failure_triggers: [matplotlib]`** — make a troubleshooting note win
-  failure recall when a Bash command fails with that code/keyword. Add `failure_recall: false` to notes
-  that merely mention error codes as examples.
+  failure recall when a Bash command fails with that code/command entity. Failure matching uses the
+  note's `name`/`description`/`failure_codes`/`failure_triggers`; incidental body mentions only count
+  for notes that explicitly declare failure metadata. Add `failure_recall: false` to maps/reference
+  notes that should never be recalled on errors.
 - **`auto_recall: false`** — never auto-inject (profiles/catch-alls); still available via `/recall`.
 - **`verified: YYYY-MM-DD`, `expires: YYYY-MM-DD`** — for volatile facts (ports, versions, paths that
   may move). `/dream` audit flags expired and stale (`memory_review_days`, default 90) notes.
@@ -147,13 +170,16 @@ reports >200 lines, `/dream` rebuilds it with `memory_core.py reindex` (usage-ra
   (replacing the weakest lexical slot), while any returned note below `recall_semantic_gate_cos`
   (0.45) is dropped; vectors are cached in the state dir and refreshed
   incrementally (big cold rebuilds happen in a detached background process). Queries are embedded by
-  a local long-lived daemon (`embed_daemon.py`, status in the state dir, idle exit after
-  `recall_semantic_daemon_idle_seconds`, default 3600 s) started at SessionStart or lazily; if it is
+  a local long-lived daemon (`embed_daemon.py`, shared machine-wide in
+  `~/.claude/living-memory/daemon` so all projects reuse one loaded model; override with
+  `LIVING_MEMORY_DAEMON_DIR`, idle exit after `recall_semantic_daemon_idle_seconds`, default
+  3600 s) started at SessionStart or lazily; if it is
   down/unavailable, the hook embeds directly in-process. Disable with `recall_semantic_daemon: false`
   or `LIVING_MEMORY_EMBED_DAEMON=0`. Tested gain on the
   OmO judged benchmark: helpful hit@1 .31 -> .52, direct .24 -> .37, injection precision .87 -> .82.
   Applies `recall_max_chars`, deduplicates shown entries within `recall_dedup_turns`, logs hits and
-  zero-hit prompts to `recall-feedback.jsonl`. Validate threshold changes with
+  zero-hit prompts to `recall-feedback.jsonl` (semantic-layer hits are tagged `semantic: true` with
+  their `cos`). Validate threshold changes with
   `python3 tools/memory_recall_eval.py --memory-dir <dir> --queries <jsonl>`.
 - `PostToolBatch` (`action_recall.py`): selective, throttled action recall, silent unless one of two
   lanes hits:
@@ -163,9 +189,11 @@ reports >200 lines, `/dream` rebuilds it with `memory_core.py reindex` (usage-ra
      error flag or failure marker on the first response lines: `Exit code N`, `Traceback`, compiler
      error, `curl: (N)`, `ParserError`, named exception; piped `tail -N` tracebacks are still detected
      from ≥2 frames + final `*Error`; markers buried in successful stdout and harness denials are
-     ignored). The ranked note must match an error code/exception or a rare path/script/entity; notes
-     declaring `failure_codes:`/`failure_triggers:` win. Commands touching plugin/memory internals and
-     `failure_recall: false` notes are skipped.
+     ignored). The ranked note must match an error code/exception in its
+     `name`/`description`/`failure_codes` or a rare command path/script/entity in its
+     `name`/`description`/`failure_triggers` (incidental body mentions are ignored unless the note
+     explicitly declares `failure_codes:`/`failure_triggers:`); curated notes win. Commands touching
+     plugin/memory internals and `failure_recall: false` notes are skipped.
   At most one memory per batch (`action_recall_limit`), skills off by default, hard budget
   `action_recall_max_chars` (800), shared dedup with prompt recall, cooldown, per-turn/session caps and
   session character budget. Modes: `action_recall_mode: on|shadow|off`.
@@ -173,21 +201,33 @@ reports >200 lines, `/dream` rebuilds it with `memory_core.py reindex` (usage-ra
   dirs), periodically nudges to save learnings.
 - `PreCompact`: extracts durable facts into memory right before context compaction (`reflect_bg.py`
   detached), so facts from the early part of a long session are not lost.
-- `Stop`: per substantive iteration that saved nothing, triggers only on a review signal — the delta
-  spans a review round (`delta user_prompts >= stop_review_prompt_min`, default 2: the user came back
-  after seeing an earlier result) or a new user prompt contains correction/preference wording — then
-  blocks once to request a short reflection (baseline advances after each reflection, capped by
-  `max_stop_reflections`). A plain single-prompt implementation round is not blocked: with
-  `stop_pending_reminder` (default true) it is marked `pending_reflection` and `UserPromptSubmit`
-  delivers a one-shot soft reminder on the next user prompt; if the user never returns, SessionEnd
-  extraction still covers the session.
+- `Stop`: per substantive iteration that saved nothing, triggers only on a strong memory signal — a
+  new user prompt contains correction/preference/memory wording — then blocks once with a strict
+  admission gate (save only verified non-obvious knowledge that is not derivable from the repo,
+  docs, or existing memory; most iterations should reply `Nothing durable to save.`) (baseline
+  advances after each reflection, capped by `max_stop_reflections`). Ordinary review rounds
+  (`delta user_prompts >= stop_review_prompt_min`, default 2: the user came back after seeing an
+  earlier result) and plain single-prompt rounds are not blocked by default; set
+  `stop_block_on_review: true` to block on plain review rounds too. With `stop_pending_reminder`
+  (default true) those non-blocking rounds are marked `pending_reflection` and `UserPromptSubmit`
+  delivers a one-shot strict-gated soft reminder on the next user prompt; if the user never returns,
+  SessionEnd extraction still covers the session.
 - `SessionEnd`: runs a detached cheap model (`extract_model`, default `haiku`) over the full transcript
   to add durable facts and skill candidates, and judges usefulness of recalled entries
-  (`used|ignored|misleading` + evidence + suggestion) into `recall-feedback.jsonl`, matching transcript
+  (`used|ignored|misleading` + counterfactual `marginal: essential|helpful|redundant|harmful` +
+  `knowable_without_recall` + evidence + suggestion) into `recall-feedback.jsonl`, matching transcript
   attachments to `recall-injections.jsonl` by rendered-text hash (legacy transcripts without a journal
   fall back to parsing the rendered marker text) (duplicate
   judgements for the same session/outcome are skipped); processed transcripts go to the ledger
-  (`reflected_sessions.json`). Auto-extracted `feedback` rules are accepted only with an `evidence`
+  (`reflected_sessions.json`). `recall_feedback_report.py` splits judgements into `fresh` / `stale`
+  (recall before the note's last edit) / `unknown`, filters trivial zero-hit fragments
+  (`zero_hit_total` / `zero_hit_trivial` keep the raw counts), and reports a utility proxy: empirical-Bayes
+  shrunk used/marginal rates (prior strength 4 at the corpus mean, latest judgement wins), fresh-only
+  slice, and injected-token cost joined from `recall-injections.jsonl` (`rendered_chars` / per-hit `chars`,
+  ~4 chars per token; `tokens/used` and `tokens/essential`). `scripts/recall_reassess.py` replays historical
+  sessions with the counterfactual prompt and appends `reassess: true` judgements for existing memory
+  (`--detach` runs it in the background, `--dry-run` lists targets, `--force` redoes new-schema sessions).
+  Auto-extracted `feedback` rules are accepted only with an `evidence`
   quote copied verbatim (>= 6 chars) from a `### User` transcript segment, so pasted third-party text
   cannot become a standing rule; unverified feedback is rejected. Secrets are redacted from the digest
   and recall events before the model call, `thinking` blocks are never extracted, and the transcript is
