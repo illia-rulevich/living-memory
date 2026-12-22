@@ -422,6 +422,72 @@ def test_apply_recall_feedback_skips_duplicate_judgements(env):
     assert len([r for r in env.feedback_records() if r.get("event") == "judgement"]) == 1
 
 
+def test_apply_recall_feedback_marginal_fields_and_reassess(env):
+    recall_text = (
+        mc.RECALL_MARKER + " for this prompt:\n"
+        "- [project] lora-rank-collapse: LoRA rank collapse\n"
+    )
+    env.write_transcript([
+        {"type": "user", "message": {"content": "почему lora rank collapse"}},
+        {"type": "attachment", "attachment": {"type": "hook_additional_context", "content": [recall_text]}},
+    ])
+    events = mc.extract_recall_events(env.transcript, max_events=10)
+    ctx = mc.Ctx(env.event(), session_id=env.session_id)
+    data = {"recall_feedback": [{
+        "event": 1, "kind": "memory", "ref": "lora-rank-collapse", "outcome": "used",
+        "marginal": "essential", "knowable_without_recall": False,
+        "evidence": "e", "suggestion": "",
+    }]}
+    res = mc.apply_recall_feedback(ctx, data, events)
+    assert res["logged"] == 1
+    rec = env.feedback_records()[-1]
+    assert rec["marginal"] == "essential" and rec["knowable_without_recall"] is False
+    assert "reassess" not in rec
+
+    # invalid marginal is dropped; string booleans are coerced
+    data2 = {"recall_feedback": [{
+        "event": 1, "kind": "memory", "ref": "lora-rank-collapse", "outcome": "ignored",
+        "marginal": "bogus", "knowable_without_recall": "true", "evidence": "", "suggestion": "",
+    }]}
+    res2 = mc.apply_recall_feedback(ctx, data2, events)
+    assert res2["logged"] == 1
+    rec2 = env.feedback_records()[-1]
+    assert "marginal" not in rec2 and rec2["knowable_without_recall"] is True
+
+    # reassess records add a new judgement even when a legacy outcome already exists,
+    # and repeated reassessments for the same entry are deduplicated
+    data3 = {"recall_feedback": [{
+        "event": 1, "kind": "memory", "ref": "lora-rank-collapse", "outcome": "used",
+        "marginal": "helpful", "knowable_without_recall": "false",
+        "evidence": "reassessed", "suggestion": "",
+    }]}
+    res3 = mc.apply_recall_feedback(ctx, data3, events, reassess=True)
+    assert res3["logged"] == 1
+    rec3 = env.feedback_records()[-1]
+    assert rec3["reassess"] is True and rec3["marginal"] == "helpful"
+    assert rec3["knowable_without_recall"] is False
+    res4 = mc.apply_recall_feedback(ctx, data3, events, reassess=True)
+    assert res4["logged"] == 0 and res4["duplicate"] == 1
+
+
+def test_audit_unused_uses_latest_reassessed_judgement(env):
+    env.add_memory("reassessed-note", "Widgets advice", "Widgets should be blue.")
+    env.state_dir.mkdir(parents=True, exist_ok=True)
+    recs = []
+    for _ in range(3):
+        recs.append({"event": "recall", "session": "s", "source": "prompt", "query": "widgets",
+                     "hits": [{"slug": "reassessed-note", "kind": "memory"}]})
+    recs.append({"event": "judgement", "session": "s", "source": "prompt", "query": "widgets",
+                 "kind": "memory", "slug": "reassessed-note", "outcome": "ignored"})
+    recs.append({"event": "judgement", "session": "s", "source": "prompt", "query": "widgets",
+                 "kind": "memory", "slug": "reassessed-note", "outcome": "used",
+                 "marginal": "essential", "reassess": True})
+    (env.state_dir / "recall-feedback.jsonl").write_text(
+        "\n".join(json.dumps(r, ensure_ascii=False) for r in recs) + "\n", encoding="utf-8")
+    report = mc.audit_memory(env.memory_dir, state_dir=env.state_dir)
+    assert report["unused"] == []
+
+
 def test_audit_memory_flags_expired_stale_unused_dups_and_broken_links(env, monkeypatch):
     monkeypatch.setenv("LIVING_MEMORY_GLOBAL_DIR", str(env.global_dir))
     env.add_memory("expired-note", "Old port for the local server", "Server ran on port 8000.", extra_fm="expires: 2000-01-01\n")

@@ -362,7 +362,24 @@ def format_recall_events(events: list[dict]) -> str:
     return json.dumps(out, ensure_ascii=False, indent=2)
 
 
-def apply_recall_feedback(ctx: "Ctx", data: dict, events: list[dict], dry_run: bool = False) -> dict:
+def _coerce_bool(value) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        s = value.strip().lower()
+        if s in ("true", "yes", "y", "1"):
+            return True
+        if s in ("false", "no", "n", "0"):
+            return False
+        return None
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    return None
+
+
+def apply_recall_feedback(ctx: "Ctx", data: dict, events: list[dict], dry_run: bool = False,
+                          reassess: bool = False) -> dict:
+    """Append recall judgements; `reassess=True` supersedes legacy records for the same entries."""
     result = {"logged": 0, "rejected": 0}
     items = data.get("recall_feedback") if isinstance(data.get("recall_feedback"), list) else []
     if not events or not items:
@@ -378,11 +395,15 @@ def apply_recall_feedback(ctx: "Ctx", data: dict, events: list[dict], dry_run: b
                 except Exception:
                     continue
                 if isinstance(old, dict) and old.get("event") == "judgement" and old.get("session") == ctx.session_id:
-                    existing.add((
+                    if reassess and not old.get("reassess"):
+                        continue
+                    key = (
                         str(old.get("source") or "prompt"), str(old.get("query") or ""),
                         str(old.get("kind") or "").lower(), str(old.get("slug") or "").lower(),
-                        str(old.get("outcome") or "").lower(),
-                    ))
+                    )
+                    if not reassess:
+                        key = key + (str(old.get("outcome") or "").lower(),)
+                    existing.add(key)
     except Exception:
         existing = set()
     for i, ev in enumerate(events, start=1):
@@ -421,6 +442,10 @@ def apply_recall_feedback(ctx: "Ctx", data: dict, events: list[dict], dry_run: b
         if outcome not in RECALL_OUTCOMES:
             result["rejected"] += 1
             continue
+        marginal = str(item.get("marginal") or "").strip().lower()
+        if marginal and marginal not in RECALL_MARGINAL_VALUES:
+            marginal = ""
+        knowable = _coerce_bool(item.get("knowable_without_recall"))
         rec = {
             "event": "judgement",
             "source": ev.get("source") or "prompt",
@@ -432,7 +457,15 @@ def apply_recall_feedback(ctx: "Ctx", data: dict, events: list[dict], dry_run: b
             "evidence": clip(str(item.get("evidence") or ""), 400),
             "suggestion": clip(str(item.get("suggestion") or ""), 300),
         }
-        key = (rec["source"], rec["query"], kind, ref_norm.lower(), outcome)
+        if marginal:
+            rec["marginal"] = marginal
+        if knowable is not None:
+            rec["knowable_without_recall"] = knowable
+        if reassess:
+            rec["reassess"] = True
+        key = (rec["source"], rec["query"], kind, ref_norm.lower())
+        if not reassess:
+            key = key + (outcome,)
         if key in existing:
             result["duplicate"] = int(result.get("duplicate", 0)) + 1
             continue
@@ -468,7 +501,8 @@ def save_session_ledger(ctx: Ctx, data: dict) -> None:
     try:
         ctx.state_dir.mkdir(parents=True, exist_ok=True)
         p = ledger_file(ctx)
-        tmp = p.with_name(f"{p.name}.{os.getpid()}.{time.time_ns()}.tmp")
+        # Short temp name: project state paths can be close to Windows' 260-char limit.
+        tmp = ctx.state_dir / f".ledger.{os.getpid()}.tmp"
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
         os.replace(tmp, p)
     except Exception:

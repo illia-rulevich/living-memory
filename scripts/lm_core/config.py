@@ -1,11 +1,26 @@
 """Configuration defaults, markers and shared constants for living-memory."""
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
 PLUGIN_DIR = Path(__file__).resolve().parents[2]
 CONFIG_PATH = PLUGIN_DIR / "config.json"
+
+
+def daemon_dir() -> Path:
+    """State dir of the shared embedding daemon (status/lock/log files).
+
+    One daemon per machine and model serves every Claude project so parallel
+    sessions do not each load a copy of the embedding model (~1+ GB RAM).
+    Per-project vector caches stay in each project's state dir.
+    Override with LIVING_MEMORY_DAEMON_DIR.
+    """
+    env = os.environ.get("LIVING_MEMORY_DAEMON_DIR")
+    if env and env.strip():
+        return Path(env.strip())
+    return Path.home() / ".claude" / "living-memory" / "daemon"
 
 DEFAULT_CONFIG = {
     "extract_enabled": True,
@@ -19,6 +34,7 @@ DEFAULT_CONFIG = {
     "stop_min_tool_uses": 12,
     "stop_min_user_prompts": 3,
     "stop_review_prompt_min": 2,
+    "stop_block_on_review": False,
     "stop_pending_reminder": True,
     # prompt recall (BM25F + evidence gate)
     "recall_limit": 2,
@@ -84,6 +100,7 @@ RECALL_TRIGGERS_FILENAME = "recall-triggers-v1.json"
 RECALL_STATE_PREFIX = "recall-state-"
 RECALL_INDEX_VERSION = "bm25f-v7"
 RECALL_OUTCOMES = {"used", "ignored", "misleading"}
+RECALL_MARGINAL_VALUES = {"essential", "helpful", "redundant", "harmful"}
 
 MEMORY_TYPES = {"user", "feedback", "project", "reference"}
 

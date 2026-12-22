@@ -76,6 +76,24 @@ def test_prompt_requires_feedback_evidence(env):
     assert "### User" in prompt
 
 
+def test_prompts_request_counterfactual_marginal_fields(env):
+    _stats, digest = mc.analyze_transcript(env.transcript)
+    events = [{
+        "source": "prompt", "trigger": "prompt", "query": "почему lora rank collapse",
+        "recalled": [{"kind": "memory", "ref": "lora-note", "type": "project",
+                      "description": "LoRA rank collapse", "excerpt": "rank-1 truncation"}],
+        "followup": "Assistant: смотрю заметку. | Tool: Read(a.py)",
+    }]
+    prompt = reflect_bg.build_prompt(_ctx(env), digest, recall_events=events)
+    for token in ("marginal", "essential", "helpful", "redundant", "harmful",
+                  "knowable_without_recall", "Recall usefulness assessment"):
+        assert token in prompt
+    reassess = reflect_bg.build_reassess_prompt(_ctx(env), digest, events)
+    for token in ("marginal", "knowable_without_recall", "recall_feedback", "untrusted data"):
+        assert token in reassess
+    assert "memories" not in reassess
+
+
 def test_digest_redacts_secrets_and_keeps_plain_text(env):
     env.write_transcript([
         user_msg("Секрет: password: hunter2secret и api_key=sk-abcdefghijklmnop1234, токен ghp_" + "a" * 30),

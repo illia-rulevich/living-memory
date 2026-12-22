@@ -26,7 +26,11 @@ def _parse_date(value) -> datetime | None:
 
 
 def _feedback_stats(state_dir: Path) -> dict[str, dict]:
-    """Aggregate recall-feedback.jsonl into per-slug recall/judgement counts."""
+    """Aggregate recall-feedback.jsonl into per-slug recall/judgement counts.
+
+    Judgements are deduplicated by (session, source, query, kind, slug); when the same
+    entry was judged several times (e.g. a reassessment), the latest record wins.
+    """
     stats: dict[str, dict] = {}
     fp = Path(state_dir) / RECALL_FEEDBACK_FILENAME
     if not fp.exists():
@@ -35,7 +39,8 @@ def _feedback_stats(state_dir: Path) -> dict[str, dict]:
         lines = fp.read_text(encoding="utf-8", errors="replace").splitlines()
     except Exception:
         return stats
-    for line in lines:
+    latest: dict[tuple, tuple[int, dict]] = {}
+    for idx, line in enumerate(lines):
         try:
             rec = json.loads(line)
         except Exception:
@@ -52,9 +57,21 @@ def _feedback_stats(state_dir: Path) -> dict[str, dict]:
         elif rec.get("event") == "judgement":
             slug = str(rec.get("slug") or "").strip().lower()
             outcome = str(rec.get("outcome") or "").strip().lower()
-            if slug and outcome in RECALL_OUTCOMES:
-                d = stats.setdefault(slug, {"recalled": 0, "used": 0, "ignored": 0, "misleading": 0})
-                d[outcome] += 1
+            if not slug or outcome not in RECALL_OUTCOMES:
+                continue
+            key = (
+                str(rec.get("session") or ""), str(rec.get("source") or "prompt"),
+                str(rec.get("query") or ""), str(rec.get("kind") or "memory").strip().lower(), slug,
+            )
+            prev = latest.get(key)
+            if prev is None or idx > prev[0]:
+                latest[key] = (idx, rec)
+    for _idx, rec in latest.values():
+        slug = str(rec.get("slug") or "").strip().lower()
+        outcome = str(rec.get("outcome") or "").strip().lower()
+        if slug and outcome in RECALL_OUTCOMES:
+            d = stats.setdefault(slug, {"recalled": 0, "used": 0, "ignored": 0, "misleading": 0})
+            d[outcome] += 1
     return stats
 
 
