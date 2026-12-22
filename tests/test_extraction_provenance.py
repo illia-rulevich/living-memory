@@ -13,6 +13,7 @@ def _ctx(env):
 
 
 def test_feedback_requires_quote_from_user_segment(env):
+    env.project_config({"extract_max_memories": 5})
     env.write_transcript([
         user_msg("Мы в этом проекте не используем pytest, только unittest. Запомни."),
         assistant_msg("Понял, буду использовать unittest. " * 10),
@@ -74,6 +75,27 @@ def test_prompt_requires_feedback_evidence(env):
     prompt = reflect_bg.build_prompt(_ctx(env), digest)
     assert '"evidence"' in prompt
     assert "### User" in prompt
+    assert "strict memory admission gate" in prompt
+    assert "Most sessions should save NOTHING" in prompt
+    assert "at most 2 memories" in prompt
+
+
+def test_extraction_admission_limit_is_configurable(env):
+    env.project_config({"extract_max_memories": 1})
+    env.write_transcript([
+        user_msg("Запомни особенности сборки проекта"),
+        assistant_msg("Понял. " * 20),
+    ])
+    _stats, digest = mc.analyze_transcript(env.transcript)
+    prompt = reflect_bg.build_prompt(_ctx(env), digest)
+    assert "at most 1 memories" in prompt
+    data = {"memories": [
+        {"slug": "first-fact", "title": "First", "type": "project", "description": "d1", "body": "b1"},
+        {"slug": "second-fact", "title": "Second", "type": "project", "description": "d2", "body": "b2"},
+    ]}
+    res = reflect_bg.apply_extraction(_ctx(env), data, digest=digest)
+    assert res["memories_added"] == ["first-fact"]
+    assert not (env.memory_dir / "second-fact.md").exists()
 
 
 def test_prompts_request_counterfactual_marginal_fields(env):

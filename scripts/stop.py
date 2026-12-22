@@ -16,14 +16,15 @@ Trigger conditions:
   * no memory/skill writes since the baseline
   * AND a "review signal":
     - a strong signal: a new user prompt contains correction/preference/memory wording;
-    - or, when `stop_block_on_review` is true, the delta spans a review round
-      (delta user_prompts >= stop_review_prompt_min).
+    - or, when `stop_block_on_review` is true (default), the delta spans a review
+      round (delta user_prompts >= stop_review_prompt_min, default 1).
 
-Plain review rounds and single-prompt implementation rounds are not blocked: with
-stop_pending_reminder they store `pending_reflection` in state and UserPromptSubmit
-delivers a soft non-blocking reminder on the next user prompt (only after review or
-single-prompt rounds). If the user never comes back, SessionEnd extraction still
-covers the session.
+Defaults (`max_stop_reflections: 1`, `stop_block_on_review: true`, `stop_review_prompt_min: 1`)
+give at most one blocking reflection per session at the first substantive Stop, so the main
+model writes durable facts on a warm cache with full context. Set `stop_block_on_review: false`
+for correction-only blocking. Non-blocking rounds with `stop_pending_reminder` store
+`pending_reflection` and UserPromptSubmit delivers a soft reminder on the next prompt; if the
+user never returns, SessionEnd extraction still covers the session.
 """
 import json
 import re

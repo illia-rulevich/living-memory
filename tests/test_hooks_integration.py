@@ -636,6 +636,7 @@ def single_prompt_work_transcript(env, prompt: str = "implement the feature"):
 
 
 def test_stop_single_prompt_round_sets_pending_instead_of_blocking(env):
+    env.project_config({"stop_block_on_review": False})
     single_prompt_work_transcript(env)
     assert env.hook_json("stop.py", env.event(stop_hook_active=False)) == {}
     state = json.loads((env.state_dir / f"{env.session_id}.json").read_text(encoding="utf-8"))
@@ -666,7 +667,8 @@ def _review_round_transcript(env):
     env.write_transcript(entries)
 
 
-def test_stop_plain_review_round_defers_by_default(env):
+def test_stop_plain_review_round_defers_when_review_block_disabled(env):
+    env.project_config({"stop_block_on_review": False})
     _review_round_transcript(env)
     assert env.hook_json("stop.py", env.event(stop_hook_active=False)) == {}
     state = json.loads((env.state_dir / f"{env.session_id}.json").read_text(encoding="utf-8"))
@@ -674,13 +676,22 @@ def test_stop_plain_review_round_defers_by_default(env):
     assert int(state.get("reflections_count", 0)) == 0
 
 
-def test_stop_review_round_blocks_when_opted_in(env):
+def test_stop_review_round_blocks_by_default(env):
     _review_round_transcript(env)
-    env.project_config({"stop_block_on_review": True})
     out = env.hook_json("stop.py", env.event(stop_hook_active=False))
     assert out.get("decision") == "block"
     assert "admission gate" in out["reason"].lower()
     assert "Nothing durable to save" in out["reason"]
+
+
+def test_stop_one_reflection_per_session_by_default(env):
+    env.project_config({"max_stop_reflections": 1})
+    single_prompt_work_transcript(env)
+    assert env.hook_json("stop.py", env.event(stop_hook_active=False)).get("decision") == "block"
+    assert env.hook_json("stop.py", env.event(stop_hook_active=True)) == {}
+    # even after new work, the per-session cap prevents another block
+    single_prompt_work_transcript(env, prompt="second task")
+    assert env.hook_json("stop.py", env.event(stop_hook_active=False)) == {}
 
 
 def test_stop_single_prompt_with_correction_wording_blocks(env):

@@ -82,6 +82,7 @@ def build_prompt(ctx: Ctx, digest: str, recall_events: list[dict] | None = None)
     mem_lines = [f"- {m['slug']} ({m['type']}): {clip(m['description'], 180)}" for m in memories]
     skill_lines = [f"- {s['name']}: {clip(s['description'], 200)}" for s in skill_list[:100]]
     cand_lines = [f"- {c['slug']}: {clip(c['description'], 160)}" for c in cand[:50]]
+    max_memories = max(0, int(ctx.config.get("extract_max_memories", 2)))
 
     if recall_events:
         recall_block = _recall_assessment_block(recall_events)
@@ -108,9 +109,12 @@ Pending skill candidates:
 {chr(10).join(cand_lines) if cand_lines else "(none)"}
 
 Rules:
-- Save durable facts about the project/codebase/workflow, the user's preferences or corrections, verified procedures, and external references.
+- Apply a strict memory admission gate. Save a memory ONLY if ALL three are true:
+  (1) The knowledge stays true beyond this task and is NOT already recorded in the repo, docs, git history, or existing memory;
+  (2) Without recalling it, a future agent would likely make a wrong choice or repeat non-obvious investigation — codebase overviews, architecture maps, plans, session summaries, and facts trivially readable from code/files do NOT qualify;
+  (3) It is a concrete verified fact, a verified user preference/correction, or a verified repeatable procedure with a specific trigger.
+- Most sessions should save NOTHING; the expected default is `"memories": []`. Save at most {max_memories} memories total, only when every candidate clearly passes all three conditions.
 - Do NOT save ephemeral task state, progress notes, secrets/credentials, speculation, or things trivially read from code/docs.
-- Prefer 0-3 high-quality memories; empty arrays are a valid answer.
 - For type "feedback" (user rules/preferences) include "**Why:**" and "**How to apply:**" lines in the body,
   and "evidence": an exact quote (>= 6 chars) from a "### User" section of the transcript that states the rule.
   Feedback without verified user evidence is rejected; auto-extracted feedback is only a candidate proposal
@@ -287,7 +291,8 @@ def apply_extraction(ctx: Ctx, data: dict, dry_run: bool = False,
     existing_skills = {s["slug"] for s in list_skills(ctx.project_root)}
     cand_dir = ctx.memory_dir / ".candidates" / "skills"
 
-    for item in memories[:5]:
+    max_memories = max(0, int(ctx.config.get("extract_max_memories", 2)))
+    for item in memories[:max_memories]:
         if not isinstance(item, dict):
             continue
         slug = re.sub(r"[^a-z0-9-]+", "-", str(item.get("slug") or "").lower().replace("_", "-").replace(" ", "-")).strip("-")

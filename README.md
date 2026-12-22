@@ -13,9 +13,12 @@ and background extraction of durable facts and skill candidates at session end.
   and injects compact excerpts under a character budget.
 - **Action recall** (`PostToolBatch`) fires deterministically on memory `paths:` globs (file read/edit)
   or classified shell failures, at most one note per batch.
-- **Reflection** (`PostToolUse`, `Stop`) nudges saving learnings and asks for reflection at the end of
-  substantive iterations that saved nothing.
-- **PreCompact / SessionEnd** run a cheap headless model over the transcript to extract new memories,
+- **Reflection** (`Stop`) blocks at most once per session at the first substantive Stop (or on
+  strong correction/preference wording) with a strict admission gate so the main agent writes
+  memories on the warm cache with full context; `PostToolUse` only tracks tool calls and
+  auto-commits memory writes by default (`max_nudges: 0` disables save nudges).
+- **PreCompact / SessionEnd** run a cheap headless model over the transcript to extract new memories
+  (strict admission gate, at most `extract_max_memories`, default 2),
   skill candidates (reviewed manually), and usefulness judgements for every recall that was injected.
   Extracted `feedback` rules need a verbatim quote from a user message as evidence and are saved as
   reviewable `.candidates/feedback/` proposals (never active standing rules until reviewed);

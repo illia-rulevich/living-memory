@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PostToolUse hook: count substantial tool calls, auto-commit memory writes, periodic save nudge."""
+"""PostToolUse hook: count substantial tool calls, auto-commit memory writes, optional periodic save nudge."""
 import json
 import sys
 from pathlib import Path
@@ -64,7 +64,7 @@ def main() -> int:
         cfg = ctx.config
         first = int(cfg.get("first_nudge_after", 15))
         every = int(cfg.get("nudge_every", 25))
-        max_nudges = int(cfg.get("max_nudges", 3))
+        max_nudges = int(cfg.get("max_nudges", 0))
         nudges = int(state.get("nudges", 0))
         next_nudge = int(state.get("next_nudge_at", first))
         if state["tool_calls"] >= next_nudge and nudges < max_nudges:
@@ -72,10 +72,11 @@ def main() -> int:
             state["nudges"] = nudges
             state["next_nudge_at"] = next_nudge + every
             nudge_text = (
-                "Memory check (living-memory): if this session has produced a durable project fact, "
-                "user preference, or a repeatable verified procedure, persist it now — a memory .md file "
-                "+ MEMORY.md entry, or a project SKILL.md under .claude/skills (or .agents/skills). "
-                "If nothing durable was learned, ignore this reminder."
+                "Memory check (living-memory): before saving, apply a strict gate: save only a verified, "
+                "non-obvious durable fact, user correction/preference, or repeatable procedure that is not "
+                "already in the repo, docs, or existing memory and would change future behavior. Plans, "
+                "session summaries, code-readable details, and ephemeral state do not qualify. "
+                "If nothing clearly passes, ignore this reminder."
             )
 
         ctx.save_state(state)

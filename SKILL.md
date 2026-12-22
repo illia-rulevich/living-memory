@@ -197,23 +197,24 @@ reports >200 lines, `/dream` rebuilds it with `memory_core.py reindex` (usage-ra
   At most one memory per batch (`action_recall_limit`), skills off by default, hard budget
   `action_recall_max_chars` (800), shared dedup with prompt recall, cooldown, per-turn/session caps and
   session character budget. Modes: `action_recall_mode: on|shadow|off`.
-- `PostToolUse`: counts substantive tool calls, auto-commits memory writes (project and global memory
-  dirs), periodically nudges to save learnings.
+- `PostToolUse`: counts substantive tool calls and auto-commits memory writes (project and global memory
+  dirs). Periodic save nudges are off by default (`max_nudges: 0`); set `max_nudges > 0` to inject the
+  strict-gated reminder every `nudge_every` calls after `first_nudge_after` (no blocking).
 - `PreCompact`: extracts durable facts into memory right before context compaction (`reflect_bg.py`
   detached), so facts from the early part of a long session are not lost.
-- `Stop`: per substantive iteration that saved nothing, triggers only on a strong memory signal — a
-  new user prompt contains correction/preference/memory wording — then blocks once with a strict
-  admission gate (save only verified non-obvious knowledge that is not derivable from the repo,
-  docs, or existing memory; most iterations should reply `Nothing durable to save.`) (baseline
-  advances after each reflection, capped by `max_stop_reflections`). Ordinary review rounds
-  (`delta user_prompts >= stop_review_prompt_min`, default 2: the user came back after seeing an
-  earlier result) and plain single-prompt rounds are not blocked by default; set
-  `stop_block_on_review: true` to block on plain review rounds too. With `stop_pending_reminder`
-  (default true) those non-blocking rounds are marked `pending_reflection` and `UserPromptSubmit`
-  delivers a one-shot strict-gated soft reminder on the next user prompt; if the user never returns,
-  SessionEnd extraction still covers the session.
+- `Stop`: per substantive iteration that saved nothing, blocks at most once per session at the
+  first substantive Stop by default (`stop_block_on_review: true`, `stop_review_prompt_min: 1`,
+  `max_stop_reflections: 1`) or on a new user prompt containing correction/preference/memory
+  wording. Uses a strict admission gate (save only verified non-obvious knowledge that is not
+  derivable from the repo, docs, or existing memory; most iterations should reply
+  `Nothing durable to save.`). Keeps the reflection on the warm-cache main agent with full
+  context. Set `stop_block_on_review: false` for correction-only blocking; non-blocking rounds
+  with `stop_pending_reminder` store `pending_reflection` and `UserPromptSubmit` delivers a
+  one-shot strict-gated soft reminder on the next prompt; if the user never returns, SessionEnd
+  extraction still covers the session.
 - `SessionEnd`: runs a detached cheap model (`extract_model`, default `haiku`) over the full transcript
-  to add durable facts and skill candidates, and judges usefulness of recalled entries
+  to add durable facts and skill candidates with the same strict admission gate (default at most
+  `extract_max_memories: 2`, most sessions return none), and judges usefulness of recalled entries
   (`used|ignored|misleading` + counterfactual `marginal: essential|helpful|redundant|harmful` +
   `knowable_without_recall` + evidence + suggestion) into `recall-feedback.jsonl`, matching transcript
   attachments to `recall-injections.jsonl` by rendered-text hash (legacy transcripts without a journal
