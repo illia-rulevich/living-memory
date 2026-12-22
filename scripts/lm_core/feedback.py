@@ -76,7 +76,13 @@ def log_recall_event(ctx: "Ctx", prompt: str, included: list[tuple[str, dict]],
             "score": score_val,
             "rank": rank,
             "matched": int(entry.get("_matched") or 0),
+            "semantic": bool(entry.get("_semantic")),
         }
+        if hit["semantic"] and entry.get("_cos") is not None:
+            try:
+                hit["cos"] = round(float(entry.get("_cos")), 4)
+            except (TypeError, ValueError):
+                pass
         hits.append(hit)
         excerpt = str(entry.get("_rendered_excerpt") or "")
         jhit = dict(hit)

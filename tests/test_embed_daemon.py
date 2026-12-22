@@ -70,7 +70,7 @@ def test_daemon_serves_embeddings_and_exits_when_idle(tmp_path):
         env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     try:
-        assert wait_for(status_path.exists, timeout=15), (state / "embed-daemon.log").read_text(errors="replace")
+        assert wait_for(lambda: status_path.exists() and json.loads(status_path.read_text(encoding="utf-8")).get("port"), timeout=15), (state / "embed-daemon.log").read_text(errors="replace")
         status = json.loads(status_path.read_text(encoding="utf-8"))
         port = status["port"]
         assert status["pid"] == proc.pid and status["model"] == model
@@ -99,13 +99,7 @@ def test_daemon_serves_embeddings_and_exits_when_idle(tmp_path):
             proc.wait(timeout=5)
 
 
-def test_ensure_daemon_spawns_and_daemon_embed_uses_it(tmp_path, monkeypatch):
-    env, _fake_lib, models = _fake_env(tmp_path)
-    state = tmp_path / "state"
-    for k, v in env.items():
-        if k in ("PYTHONPATH", "LIVING_MEMORY_MODEL_DIR"):
-            monkeypatch.setenv(k, v)
-
+def _enable_in_process_fake_fastembed(monkeypatch):
     import types
     fake_mod = types.ModuleType("fastembed")
 
@@ -118,6 +112,17 @@ def test_ensure_daemon_spawns_and_daemon_embed_uses_it(tmp_path, monkeypatch):
     monkeypatch.setattr(sr, "_MODEL", None)
     monkeypatch.setattr(sr, "_MODEL_NAME", "")
 
+
+def test_ensure_daemon_spawns_and_daemon_embed_uses_it(tmp_path, monkeypatch):
+    env, _fake_lib, models = _fake_env(tmp_path)
+    state = tmp_path / "state"
+    daemon_state = tmp_path / "daemon"
+    for k, v in env.items():
+        if k in ("PYTHONPATH", "LIVING_MEMORY_MODEL_DIR"):
+            monkeypatch.setenv(k, v)
+    monkeypatch.setenv("LIVING_MEMORY_DAEMON_DIR", str(daemon_state))
+    _enable_in_process_fake_fastembed(monkeypatch)
+
     model = "fake-model"
     cfg = dict(mc.DEFAULT_CONFIG)
     cfg.update({
@@ -126,7 +131,7 @@ def test_ensure_daemon_spawns_and_daemon_embed_uses_it(tmp_path, monkeypatch):
         "recall_semantic_daemon_idle_seconds": 2,
         "recall_semantic_daemon_timeout": 2.0,
     })
-    status_path = sr.daemon_status_path(state, model)
+    status_path = sr.daemon_status_path(daemon_state, model)
     daemon_pid = None
     try:
         assert sr.daemon_embed(["beta"], cfg, state) is None  # not started yet
@@ -134,6 +139,8 @@ def test_ensure_daemon_spawns_and_daemon_embed_uses_it(tmp_path, monkeypatch):
         assert wait_for(status_path.exists, timeout=15)
         daemon_pid = json.loads(status_path.read_text(encoding="utf-8"))["pid"]
         assert wait_for(lambda: sr.ensure_daemon(cfg, state) is True, timeout=10)
+        # status/lock live in the shared daemon dir, not the project state dir
+        assert not list(state.glob("embed-daemon-*.json"))
 
         vecs = sr.daemon_embed(["hiddenword"], cfg, state)
         assert vecs is not None and len(vecs) == 1
@@ -145,6 +152,47 @@ def test_ensure_daemon_spawns_and_daemon_embed_uses_it(tmp_path, monkeypatch):
         assert sr.daemon_embed(["beta"], bad_cfg, state) is None
 
         # daemon exits by itself after the short idle timeout
+        assert wait_for(lambda: not status_path.exists(), timeout=15)
+    finally:
+        if daemon_pid and sr._pid_alive(daemon_pid):
+            try:
+                os.kill(daemon_pid, signal.SIGTERM)
+            except Exception:
+                pass
+
+
+def test_shared_daemon_dir_is_reused_by_other_projects(tmp_path, monkeypatch):
+    env, _fake_lib, models = _fake_env(tmp_path)
+    shared = tmp_path / "shared-daemon"
+    for k, v in env.items():
+        if k in ("PYTHONPATH", "LIVING_MEMORY_MODEL_DIR"):
+            monkeypatch.setenv(k, v)
+    monkeypatch.setenv("LIVING_MEMORY_DAEMON_DIR", str(shared))
+    _enable_in_process_fake_fastembed(monkeypatch)
+
+    model = "fake-model"
+    cfg = dict(mc.DEFAULT_CONFIG)
+    cfg.update({
+        "recall_semantic_model": model,
+        "recall_semantic_daemon": True,
+        "recall_semantic_daemon_idle_seconds": 2,
+        "recall_semantic_daemon_timeout": 2.0,
+    })
+    proj_a = tmp_path / "project-a-state"
+    proj_b = tmp_path / "project-b-state"
+    status_path = sr.daemon_status_path(shared, model)
+    daemon_pid = None
+    try:
+        assert sr.ensure_daemon(cfg, proj_a) is True
+        assert wait_for(lambda: sr.ensure_daemon(cfg, proj_a) is True, timeout=15)
+        daemon_pid = json.loads(status_path.read_text(encoding="utf-8"))["pid"]
+
+        # a second project finds and reuses the same daemon (no second process)
+        assert sr.ensure_daemon(cfg, proj_b) is True
+        assert json.loads(status_path.read_text(encoding="utf-8"))["pid"] == daemon_pid
+        vecs = sr.daemon_embed(["hiddenword"], cfg, proj_b)
+        assert vecs is not None and float(vecs[0][0]) == pytest.approx(1.0)
+
         assert wait_for(lambda: not status_path.exists(), timeout=15)
     finally:
         if daemon_pid and sr._pid_alive(daemon_pid):

@@ -482,7 +482,12 @@ def _failure_entities(clean_cmd: str, error_sig: str, error_line: str) -> list[s
     return out[:24]
 
 
+def _entry_has_explicit_failure_meta(entry: dict) -> bool:
+    return bool(entry.get("failure_codes") or entry.get("failure_triggers"))
+
+
 def _entry_has_failure_code(entry: dict, codes: list[str]) -> bool:
+    """Match explicit failure metadata / retrieval key; body only for curated troubleshooting notes."""
     if not codes:
         return False
     head = " ".join([
@@ -492,6 +497,8 @@ def _entry_has_failure_code(entry: dict, codes: list[str]) -> bool:
     ]).lower()
     if any(c.lower() in head for c in codes):
         return True
+    if not _entry_has_explicit_failure_meta(entry):
+        return False
     body = str(entry.get("body") or "")
     err_ctx = re.compile(r"error|exception|fail|traceback|sqlstate|winerror|ошиб|код ошиб", re.IGNORECASE)
     for line in body.splitlines():
@@ -504,15 +511,20 @@ def _entry_has_failure_code(entry: dict, codes: list[str]) -> bool:
 
 
 def _entry_has_failure_entity(entry: dict, entities: list[str]) -> bool:
+    """Match command entities against failure_triggers/title/description; body only if note curates failure metadata."""
     if not entities:
         return False
     text = " ".join([
         str(entry.get("name") or ""),
         str(entry.get("description") or ""),
         " ".join(str(x) for x in (entry.get("failure_triggers") or [])),
-        str(entry.get("body") or ""),
     ]).replace("\\", "/").lower()
-    return any(e in text for e in entities)
+    if any(e in text for e in entities):
+        return True
+    if not _entry_has_explicit_failure_meta(entry):
+        return False
+    body = str(entry.get("body") or "").replace("\\", "/").lower()
+    return any(e in body for e in entities)
 
 
 def _failure_info(cmd: str, response_text: str, is_error=None) -> dict | None:
@@ -688,11 +700,6 @@ def _failure_match_ok(entry: dict, error_sig: str, command: str = "",
         entities = _failure_entities(_clean_command(command), error_sig, error_line)
     if _entry_has_failure_entity(entry, entities):
         return True
-    explicit_codes = [str(x) for x in (entry.get("failure_codes") or []) if str(x).strip()]
-    if explicit_codes and codes:
-        hay = err_text.lower()
-        if any(c.lower() in hay for c in explicit_codes):
-            return True
     return False
 
 

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -76,7 +77,7 @@ class Env:
         e["PYTHONUTF8"] = "1"
         e["LIVING_MEMORY_GLOBAL_DIR"] = str(self.global_dir)
         for k in ("LIVING_MEMORY_STATE_DIR", "LIVING_MEMORY_MODEL", "LIVING_MEMORY_EXTRACT_ENABLED",
-                  "CLAUDE_PROJECT_DIR"):
+                  "LIVING_MEMORY_DAEMON_DIR", "CLAUDE_PROJECT_DIR"):
             e.pop(k, None)
         if extra:
             e.update(extra)
@@ -192,7 +193,41 @@ def _isolate_global_dir(tmp_path, monkeypatch):
 
 @pytest.fixture
 def env(tmp_path):
-    return Env(tmp_path)
+    e = Env(tmp_path)
+    yield e
+    _stop_test_daemons(e)
+
+
+def _stop_test_daemons(e: Env) -> None:
+    """Stop detached embedding daemons spawned by hooks for one test env.
+
+    Hooks under test can spawn a detached daemon; its status file lives in the
+    isolated tmp HOME (shared daemon dir). Kill it before the tmp dir disappears,
+    otherwise orphans outlive pytest holding ~1.3 GB RAM each. The daemon writes
+    its PID before loading the model, so poll briefly for workers that were just
+    spawned.
+    """
+    dirs = [e.home / ".claude" / "living-memory" / "daemon", e.state_dir]
+    deadline = time.time() + 5.0
+    while time.time() < deadline:
+        status_files = [sp for d in dirs if d.exists() for sp in d.glob("embed-daemon-*.json")]
+        if status_files:
+            break
+        locks = [lp for d in dirs if d.exists() for lp in d.glob("embed-daemon-*.lock")]
+        if not locks:  # nothing was spawned
+            break
+        time.sleep(0.05)
+    for d in dirs:
+        for sp in d.glob("embed-daemon-*.json") if d.exists() else []:
+            try:
+                pid = int(json.loads(sp.read_text(encoding="utf-8")).get("pid") or 0)
+            except Exception:
+                continue
+            if pid > 0:
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except Exception:
+                    pass
 
 
 @pytest.fixture

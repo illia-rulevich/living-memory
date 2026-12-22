@@ -201,7 +201,7 @@ def daemon_embed(texts: list[str], cfg: dict, state_dir: Path,
     if not texts or not daemon_enabled(cfg):
         return None
     model_name = str(cfg.get("recall_semantic_model") or DEFAULT_MODEL)
-    status = _read_daemon_status(daemon_status_path(Path(state_dir), model_name))
+    status = _read_daemon_status(daemon_status_path(mc.daemon_dir(), model_name))
     if not status or not _pid_alive(int(status["pid"])):
         return None
     if timeout is None:
@@ -233,13 +233,17 @@ def daemon_embed(texts: list[str], cfg: dict, state_dir: Path,
 
 
 def ensure_daemon(cfg: dict, state_dir: Path) -> bool:
-    """Return True if a healthy daemon serves this model; spawn one detached otherwise."""
+    """Return True if a healthy daemon serves this model; spawn one detached otherwise.
+
+    The daemon lives in the shared daemon dir (see lm_core.config.daemon_dir), not in
+    the per-project state_dir, so every project reuses the single loaded model.
+    """
     if not semantic_enabled(cfg) or not daemon_enabled(cfg):
         return False
     if not _model_cache_present() or not _fastembed_available():
         return False
     model_name = str(cfg.get("recall_semantic_model") or DEFAULT_MODEL)
-    state_dir = Path(state_dir)
+    state_dir = mc.daemon_dir()
     status_path = daemon_status_path(state_dir, model_name)
     status = _read_daemon_status(status_path)
     if status:

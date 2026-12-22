@@ -149,6 +149,29 @@ def test_failure_match_ok_by_explicit_triggers_and_entities():
     assert ar._failure_match_ok(note, err, command=cmd) is True
 
 
+def test_failure_match_ignores_incidental_body_mentions():
+    err = "FileNotFoundError: missing input"
+    cmd = "git show HEAD:src/DependencyInjection.cs && python patch.py"
+    note = _entry(
+        slug="notifications-map", name="notifications-map",
+        description="Карта подсистемы уведомлений",
+        body="В заметке упомянут src/DependencyInjection.cs и ошибка CS0246 как пример.",
+        failure_codes=[], failure_triggers=[],
+    )
+    assert ar._failure_match_ok(note, err, command=cmd) is False
+    err2 = "error CS0246: using directive missing"
+    assert ar._failure_match_ok(note, err2, command=cmd) is False
+    curated = _entry(
+        slug="rider-fallback", name="rider-fallback",
+        description="Rider MCP fallback",
+        body="Find the live port via PowerShell Get-NetTCPConnection.",
+        failure_codes=["ConnectionRefusedError"], failure_triggers=["tools/rider.py"],
+    )
+    assert ar._failure_match_ok(
+        curated, "Exit code 1", command="powershell Get-NetTCPConnection"
+    ) is True
+
+
 # ---------------------------------------------------------------------------
 # throttling / caps
 

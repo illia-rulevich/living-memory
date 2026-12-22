@@ -137,11 +137,25 @@ def main(argv: list[str] | None = None) -> int:
     cfg = {"recall_semantic_mode": "auto", "recall_semantic_model": model_name}
 
     _log(state_dir, f"starting model={model_name} idle={args.idle_seconds}s")
+    # Register the PID before the (slow) model load so a supervising process can
+    # always find and stop a starting daemon. port=0 means "not ready yet"; clients
+    # ignore status entries without a valid port.
+    _write_status(status_path, {
+        "pid": os.getpid(),
+        "port": 0,
+        "model": model_name,
+        "started": time.time(),
+        "version": 1,
+    })
     model = sr._load_model(cfg)
     if model is None:
         _log(state_dir, "model load failed")
         try:
             lock_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+        try:
+            status_path.unlink(missing_ok=True)
         except Exception:
             pass
         return 1
@@ -156,6 +170,10 @@ def main(argv: list[str] | None = None) -> int:
         _log(state_dir, f"server start failed: {type(exc).__name__}: {exc}")
         try:
             lock_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+        try:
+            status_path.unlink(missing_ok=True)
         except Exception:
             pass
         return 1

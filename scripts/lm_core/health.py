@@ -132,12 +132,18 @@ def build_doctor_report(project_root: Path, memory_dir: Path, state_dir: Path,
         fastembed_ok = False
     model_cached = bool(model_dir.is_dir() and any(model_dir.iterdir()))
     daemon_status = None
-    for sp in sorted(state_dir.glob("embed-daemon-*.json")) if state_dir.exists() else []:
-        try:
-            daemon_status = json.loads(sp.read_text(encoding="utf-8"))
+    ddir = daemon_dir()
+    for d in (ddir, state_dir):  # shared daemon dir first, then legacy per-project location
+        found = False
+        for sp in sorted(d.glob("embed-daemon-*.json")) if d.exists() else []:
+            try:
+                daemon_status = json.loads(sp.read_text(encoding="utf-8"))
+                found = True
+                break
+            except Exception:
+                pass
+        if found:
             break
-        except Exception:
-            pass
 
     state_bytes = 0
     state_files = 0
