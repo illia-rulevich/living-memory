@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -227,9 +229,10 @@ def test_action_recall_skips_subagent_events(env):
 
 def test_stop_blocks_when_substantive_without_writes(env):
     substantive_transcript(env)
+    env.project_config({"stop_block_on_review": True})
     out = env.hook_json("stop.py", env.event(stop_hook_active=False))
     assert out["decision"] == "block"
-    assert "reflect" in out["reason"].lower()
+    assert "admission gate" in out["reason"].lower()
     state = json.loads((env.state_dir / f"{env.session_id}.json").read_text(encoding="utf-8"))
     assert state["reflections_count"] == 1
     # same transcript -> no delta -> no second block
@@ -370,7 +373,7 @@ def test_recall_feedback_report(env):
         {"ts": "2026-12-19T10:00:00", "session": "s1", "event": "recall", "source": "prompt", "trigger": "prompt",
          "query": "lora rank", "hits": [{"kind": "memory", "slug": "lora-note", "type": "project", "score": 12.0, "rank": 1}], "top_score": 12.0},
         {"ts": "2026-12-19T10:01:00", "session": "s1", "event": "recall", "source": "prompt", "trigger": "prompt",
-         "query": "совсем другой вопрос", "hits": [], "top_score": 0.0},
+         "query": "совсем другой вопрос про отсутствующую тему", "hits": [], "top_score": 0.0},
         {"ts": "2026-12-19T10:02:00", "session": "s1", "event": "judgement", "source": "prompt", "kind": "memory",
          "slug": "lora-note", "outcome": "misleading", "evidence": "стало неактуально", "suggestion": "обновить факт"},
     ]
@@ -388,6 +391,144 @@ def test_recall_feedback_report(env):
                         capture_output=True, text=True, encoding="utf-8", env=env.env(), cwd=str(env.project), timeout=30)
     report = json.loads(pj.stdout)
     assert report["slugs"]["lora-note"]["misleading"] == 1
+
+
+def test_recall_feedback_report_utility_and_reassess_dedupe(env):
+    slug = mc.slugify_project(str(env.project))
+    state_dir = env.home / ".claude" / "projects" / slug / ".living-memory-state"
+    state_dir.mkdir(parents=True)
+    note = env.add_memory("lora-note", "LoRA rank collapse diagnostics", "rank-1 truncation", mtype="project")
+    old = env.add_memory("old-note", "Old widgets advice", "Widgets are blue.", mtype="project")
+    # lora-note was edited before the recall (fresh); old-note after it (stale)
+    os.utime(note, (1766000000, 1766000000))
+    os.utime(old, (time.time(), time.time()))
+    q1, q2 = "lora rank", "старые виджеты"
+    h1 = hashlib.sha256(" ".join(q1.lower().split()).encode()).hexdigest()[:16]
+    h2 = hashlib.sha256(" ".join(q2.lower().split()).encode()).hexdigest()[:16]
+    fb_recs = [
+        {"ts": "2026-12-19T10:00:00", "session": "s1", "event": "recall", "source": "prompt",
+         "trigger": "prompt", "query": q1,
+         "hits": [{"kind": "memory", "slug": "lora-note", "type": "project", "score": 12.0, "rank": 1}],
+         "top_score": 12.0},
+        # legacy judgement superseded by the reassessment below
+        {"ts": "2026-12-19T10:01:00", "session": "s1", "event": "judgement", "source": "prompt",
+         "query": q1, "kind": "memory", "slug": "lora-note", "outcome": "ignored",
+         "evidence": "legacy", "suggestion": ""},
+        {"ts": "2026-12-19T10:02:00", "session": "s1", "event": "judgement", "source": "prompt",
+         "query": q1, "kind": "memory", "slug": "lora-note", "outcome": "used",
+         "marginal": "essential", "knowable_without_recall": False, "evidence": "used it",
+         "reassess": True},
+        {"ts": "2026-12-19T11:00:00", "session": "s2", "event": "recall", "source": "prompt",
+         "trigger": "prompt", "query": q2,
+         "hits": [{"kind": "memory", "slug": "old-note", "type": "project", "score": 9.0, "rank": 1}],
+         "top_score": 9.0},
+        {"ts": "2026-12-19T11:01:00", "session": "s2", "event": "judgement", "source": "prompt",
+         "query": q2, "kind": "memory", "slug": "old-note", "outcome": "ignored",
+         "marginal": "redundant", "knowable_without_recall": True, "evidence": "already known",
+         "suggestion": ""},
+    ]
+    (state_dir / "recall-feedback.jsonl").write_text(
+        "\n".join(json.dumps(r, ensure_ascii=False) for r in fb_recs) + "\n", encoding="utf-8")
+    inj_recs = [
+        {"event": "injection", "ts": "2026-12-19T10:00:00", "session": "s1", "lane": "prompt",
+         "trigger": "prompt", "query_hash": h1,
+         "hits": [{"kind": "memory", "slug": "lora-note", "chars": 380}],
+         "rendered_chars": 400, "injected": True},
+        {"event": "injection", "ts": "2026-12-19T11:00:00", "session": "s2", "lane": "prompt",
+         "trigger": "prompt", "query_hash": h2,
+         "hits": [{"kind": "memory", "slug": "old-note", "chars": 180}],
+         "rendered_chars": 200, "injected": True},
+    ]
+    (state_dir / "recall-injections.jsonl").write_text(
+        "\n".join(json.dumps(r, ensure_ascii=False) for r in inj_recs) + "\n", encoding="utf-8")
+    cmd = [sys.executable, str(SCRIPTS / "recall_feedback_report.py"),
+           "--memory-dir", str(env.memory_dir)]
+    pj = subprocess.run(cmd + ["--json"], capture_output=True, text=True, encoding="utf-8",
+                        env=env.env(), cwd=str(env.project), timeout=30)
+    assert pj.returncode == 0, pj.stderr
+    report = json.loads(pj.stdout)
+    assert report["judgements"] == 2
+    assert report["judgements_fresh"] == 1 and report["judgements_stale"] == 1
+    lora = report["slugs"]["lora-note"]
+    assert lora["used"] == 1 and lora["ignored"] == 0
+    assert lora["marginal"]["essential"] == 1 and lora["marginal_score"] == 1.0
+    assert lora["essential_rate"] == 1.0
+    assert 0.0 < lora["shrunk_used_rate"] < 1.0
+    assert lora["injected_chars"] == 380 and lora["tokens_est"] == 95
+    assert lora["tokens_per_used_hit"] == 95.0
+    old = report["slugs"]["old-note"]
+    assert old["ignored"] == 1 and old["marginal"]["redundant"] == 1 and old["knowable_true"] == 1
+    assert old["marginal_score"] == 0.0 and old["essential_rate"] == 0.0
+    util = report["utility"]
+    assert util["marginal"] == {"essential": 1, "helpful": 0, "redundant": 1, "harmful": 0}
+    assert util["marginal_judged"] == 2 and util["used_rate"] == 0.5
+    assert util["fresh"]["judgements"] == 1 and util["fresh"]["used"] == 1
+    assert util["cost"]["matched_events"] == 2
+    assert util["cost"]["injected_chars"] == 600 and util["cost"]["tokens_est"] == 150
+    assert util["cost"]["tokens_per_used_hit"] == 150.0
+    assert report["by_source"]["prompt"]["judged"] == 2
+    pt = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                        env=env.env(), cwd=str(env.project), timeout=30)
+    assert pt.returncode == 0, pt.stderr
+    assert "Utility proxy:" in pt.stdout and "marginal" in pt.stdout and "tokens/used=" in pt.stdout
+
+
+def test_recall_reassess_backfills_counterfactual_fields(env, fake_claude):
+    recall_text = (
+        mc.RECALL_MARKER + " for this prompt:\n"
+        "- [project] lora-rank-collapse: LoRA rank collapse\n"
+        "  rank-1 truncation reproduces the failure"
+    )
+    env.write_transcript([
+        user_msg("почему lora rank collapse не лечится?"),
+        {"type": "attachment", "attachment": {"type": "hook_additional_context", "content": [recall_text]}},
+        assistant_msg("Смотрю заметку про lora rank collapse и проверяю диагностику. " * 12,
+                      [{"name": "Bash", "input": {"command": "python scripts/diag.py"}}]),
+        assistant_msg("Направление важнее ранга, вывод подтверждён. " * 12),
+    ])
+    env.state_dir.mkdir(parents=True, exist_ok=True)
+    fb_recs = [
+        {"ts": "2026-12-19T10:00:00", "session": env.session_id, "event": "recall", "source": "prompt",
+         "trigger": "prompt", "query": "почему lora rank collapse не лечится?",
+         "hits": [{"kind": "memory", "slug": "lora-rank-collapse", "type": "project", "score": 12.0, "rank": 1}],
+         "top_score": 12.0},
+        {"ts": "2026-12-19T10:01:00", "session": env.session_id, "event": "judgement", "source": "prompt",
+         "query": "почему lora rank collapse не лечится?", "kind": "memory", "slug": "lora-rank-collapse",
+         "outcome": "used", "evidence": "legacy evidence", "suggestion": ""},
+    ]
+    (env.state_dir / "recall-feedback.jsonl").write_text(
+        "\n".join(json.dumps(r, ensure_ascii=False) for r in fb_recs) + "\n", encoding="utf-8")
+    fake_claude.set_result({
+        "recall_feedback": [{
+            "event": 1, "kind": "memory", "ref": "lora-rank-collapse", "outcome": "used",
+            "marginal": "essential", "knowable_without_recall": False,
+            "evidence": "assistant relied on the note", "suggestion": "",
+        }]
+    })
+    cmd = [sys.executable, str(SCRIPTS / "recall_reassess.py"),
+           "--cwd", str(env.project), "--state-dir", str(env.state_dir), "--sleep", "0"]
+    p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                       env=env.env(fake_claude.env_extra()), timeout=60)
+    assert p.returncode == 0, p.stderr
+    assert "session=" + env.session_id in p.stdout
+    new = [r for r in env.feedback_records() if r.get("event") == "judgement" and r.get("reassess")]
+    assert len(new) == 1
+    assert new[0]["marginal"] == "essential" and new[0]["knowable_without_recall"] is False
+    assert new[0]["outcome"] == "used"
+    assert "marginal" in fake_claude.log_file.read_text(encoding="utf-8")
+    pj = subprocess.run([sys.executable, str(SCRIPTS / "recall_feedback_report.py"), "--json",
+                         "--state-dir", str(env.state_dir), "--memory-dir", str(env.memory_dir)],
+                        capture_output=True, text=True, encoding="utf-8",
+                        env=env.env(), cwd=str(env.project), timeout=30)
+    assert pj.returncode == 0, pj.stderr
+    report = json.loads(pj.stdout)
+    assert report["judgements"] == 1
+    assert report["slugs"]["lora-rank-collapse"]["marginal"]["essential"] == 1
+    # second run: nothing left to reassess, no extra model call
+    p2 = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                        env=env.env(fake_claude.env_extra()), timeout=60)
+    assert p2.returncode == 0, p2.stderr
+    assert fake_claude.log_file.read_text(encoding="utf-8").count("<<<CALL>>>") == 1
 
 
 def test_search_sessions_finds_past_session(env):
@@ -503,29 +644,43 @@ def test_stop_single_prompt_round_sets_pending_instead_of_blocking(env):
     # next user prompt receives a soft one-shot reminder (no Stop block, no loop)
     submit = env.hook_json("user_prompt_submit.py", env.event(prompt="ок, спасибо", hook_event_name="UserPromptSubmit"))
     ctx = submit["hookSpecificOutput"]["additionalContext"]
-    assert "Previous iteration note" in ctx and "save it now" in ctx
+    assert "Previous iteration note" in ctx and "strict gate" in ctx and "do not edit memory" in ctx
     state2 = json.loads((env.state_dir / f"{env.session_id}.json").read_text(encoding="utf-8"))
     assert "pending_reflection" not in state2
     assert env.hook_json("user_prompt_submit.py", env.event(prompt="ок, спасибо", hook_event_name="UserPromptSubmit")) == {}
 
 
-def test_stop_review_round_blocks_without_writes(env):
+def _review_round_transcript(env):
     entries = [user_msg("implement the feature")]
     for i in range(3):
         entries.append(assistant_msg(f"Working {i}. " + ("lorem ipsum " * 20), [
             {"name": "Bash", "input": {"command": f"echo a{i}"}},
             {"name": "Read", "input": {"file_path": str(env.project / "src" / "main.py")}},
         ]))
-    entries.append(user_msg("теперь поправь края"))
+    entries.append(user_msg("теперь добавь тесты для этой функции"))
     for i in range(3):
         entries.append(assistant_msg(f"Fixing {i}. " + ("dolor sit " * 20), [
             {"name": "Bash", "input": {"command": f"echo b{i}"}},
             {"name": "Read", "input": {"file_path": str(env.project / "src" / "main.py")}},
         ]))
     env.write_transcript(entries)
+
+
+def test_stop_plain_review_round_defers_by_default(env):
+    _review_round_transcript(env)
+    assert env.hook_json("stop.py", env.event(stop_hook_active=False)) == {}
+    state = json.loads((env.state_dir / f"{env.session_id}.json").read_text(encoding="utf-8"))
+    assert state.get("pending_reflection")
+    assert int(state.get("reflections_count", 0)) == 0
+
+
+def test_stop_review_round_blocks_when_opted_in(env):
+    _review_round_transcript(env)
+    env.project_config({"stop_block_on_review": True})
     out = env.hook_json("stop.py", env.event(stop_hook_active=False))
     assert out.get("decision") == "block"
-    assert "short sentence" in out["reason"]
+    assert "admission gate" in out["reason"].lower()
+    assert "Nothing durable to save" in out["reason"]
 
 
 def test_stop_single_prompt_with_correction_wording_blocks(env):

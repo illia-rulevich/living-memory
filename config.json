@@ -12,6 +12,7 @@
   "stop_min_tool_uses": 12,
   "stop_min_user_prompts": 3,
   "stop_review_prompt_min": 2,
+  "stop_block_on_review": false,
   "stop_pending_reminder": true,
 
   "recall_limit": 2,

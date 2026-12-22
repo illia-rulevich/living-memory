@@ -91,7 +91,8 @@ def test_full_session_flow(env, fake_claude):
         "Diagnostics: the adapter uses ~1.3 of 16 directions; lowering rank does not fix it.",
     )
     env.add_memory("style-tone", "Use informal Russian colleague tone", "Be direct.", mtype="feedback")
-    env.project_config({"action_recall_cooldown_seconds": 0, "action_recall_min_score": 1.0})
+    env.project_config({"action_recall_cooldown_seconds": 0, "action_recall_min_score": 1.0,
+                        "stop_block_on_review": True})
     order_file = env.project / "src" / "orders" / "OrderService.cs"
     order_file.parent.mkdir(parents=True)
     order_file.write_text("class OrderService { /* retry */ }", encoding="utf-8")

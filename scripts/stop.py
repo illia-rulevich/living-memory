@@ -14,14 +14,16 @@ Trigger conditions:
   * delta assistant turns >= stop_min_assistant_turns
   * substantive: delta tool_uses >= stop_min_tool_uses OR delta user_prompts >= stop_min_user_prompts
   * no memory/skill writes since the baseline
-  * AND a "review signal": the delta spans a review round (delta user_prompts >=
-    stop_review_prompt_min, i.e. the user came back after seeing an earlier result)
-    or a new user prompt contains correction/preference wording.
+  * AND a "review signal":
+    - a strong signal: a new user prompt contains correction/preference/memory wording;
+    - or, when `stop_block_on_review` is true, the delta spans a review round
+      (delta user_prompts >= stop_review_prompt_min).
 
-A substantive single-prompt implementation round is not interrupted: with
-stop_pending_reminder it stores `pending_reflection` in state and UserPromptSubmit
-delivers a soft non-blocking reminder on the next user prompt (the review round).
-If the user never comes back, SessionEnd extraction still covers the session.
+Plain review rounds and single-prompt implementation rounds are not blocked: with
+stop_pending_reminder they store `pending_reflection` in state and UserPromptSubmit
+delivers a soft non-blocking reminder on the next user prompt (only after review or
+single-prompt rounds). If the user never comes back, SessionEnd extraction still
+covers the session.
 """
 import json
 import re
@@ -79,11 +81,12 @@ def last_user_prompts(digest: str, count: int) -> list[str]:
 
 
 def review_signal(delta_prompts: int, prompts: list[str], cfg: dict) -> str:
-    """Return 'review', 'correction' or '' — why this iteration deserves a reflection."""
-    if delta_prompts >= max(1, int(cfg.get("stop_review_prompt_min", 2))):
-        return "review"
+    """Return 'correction', 'review' or '' — why this iteration deserves a reflection."""
     if any(CORRECTION_RE.search(p or "") for p in prompts):
         return "correction"
+    if cfg.get("stop_block_on_review", False):
+        if delta_prompts >= max(1, int(cfg.get("stop_review_prompt_min", 2))):
+            return "review"
     return ""
 
 
@@ -160,12 +163,14 @@ def main() -> int:
                 f"delta={d} total={stats}")
 
         reason = (
-            "Before finishing: quickly reflect on this iteration. Did you learn a durable project fact, "
-            "a user preference or correction, or a repeatable verified procedure? If yes, save it now — "
-            "write a memory file (one fact per .md) and update MEMORY.md, and/or create/update a project "
-            "SKILL.md under .claude/skills. Do not save ephemeral state or secrets. If the code is already "
-            "in the repo/committed or nothing durable was learned, reply with one short sentence and finish "
-            "without edits."
+            "Before finishing, apply a strict memory admission gate. Save ONLY if ALL three are true:\n"
+            "(1) The knowledge stays true beyond this task and is NOT already recorded in the repo, docs, git history, or existing memory;\n"
+            "(2) Without recalling it, a future agent would likely make a wrong choice or repeat non-obvious investigation — "
+            "codebase overviews, architecture maps, plans, session summaries, and facts trivially readable from code/files do NOT qualify;\n"
+            "(3) It is a concrete verified fact, a verified user preference/correction, or a verified repeatable procedure with a specific trigger.\n"
+            "Most iterations should save NOTHING. If no candidate clearly passes all three, make no edits and reply exactly: \"Nothing durable to save.\"\n"
+            "If exactly one candidate passes, save one concise note (one fact per .md), update MEMORY.md, and mention the future trigger in one sentence. "
+            "Do not save ephemeral state or secrets."
         )
         sys.stdout.write(json.dumps({"decision": "block", "reason": reason}, ensure_ascii=True))
     except Exception as exc:

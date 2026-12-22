@@ -119,9 +119,11 @@ def main() -> int:
                 ctx.save_state(session_state)
                 pending_reminder = (
                     "Previous iteration note (living-memory): the last work round saved no memory updates. "
-                    "If it yielded a durable project fact, a user correction/preference, or a verified "
-                    "procedure, save it now (memory .md + MEMORY.md entry, or project SKILL.md). "
-                    "If nothing durable was learned, continue the user's request without mentioning this."
+                    "Before saving, apply a strict gate: save only a verified, non-obvious durable fact, "
+                    "user correction/preference, or repeatable procedure that is not already in the repo, docs, "
+                    "or existing memory and would change future behavior. Plans, session summaries, "
+                    "code-readable details, and ephemeral state do not qualify. If nothing clearly passes, "
+                    "continue the user's request without mentioning this and do not edit memory."
                 )
         context = "\n\n".join(x for x in (recall, pending_reminder) if x)
         if cfg.get("recall_feedback_enabled", True) and ctx.transcript_path:
