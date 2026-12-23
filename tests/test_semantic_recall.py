@@ -1,9 +1,12 @@
-"""Tests for the optional semantic recall layer (fakes stand in for fastembed)."""
+"""Tests for the optional semantic recall layer (fakes stand in for fastembed/HTTP)."""
 from __future__ import annotations
 
+import json
 import os
 import sys
+import threading
 import types
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -47,7 +50,11 @@ def _fake_fastembed(monkeypatch):
 
 def _cfg(**over):
     cfg = dict(mc.DEFAULT_CONFIG)
-    cfg.update({"recall_semantic_mode": "auto", "recall_semantic_min_cos": 0.5})
+    # Local-path tests must never consult a live machine daemon (real vectors
+    # would silently replace the fake-fastembed expectations). Daemon tests
+    # in test_embed_daemon.py opt in explicitly.
+    cfg.update({"recall_semantic_mode": "auto", "recall_semantic_min_cos": 0.5,
+                "recall_semantic_daemon": False})
     cfg.update(over)
     return cfg
 
@@ -155,6 +162,142 @@ def test_semantic_big_cold_cache_spawns_background_build(env, monkeypatch, tmp_p
     res = sr.semantic_candidates("загадка", env.memory_dir, cfg, env.state_dir)
     assert [r["slug"] for r in res] == ["hidden-note"]
     assert len(FakeTextEmbedding.calls) == 1  # only the query
+
+
+class _FakeEmbeddingHandler(BaseHTTPRequestHandler):
+    """Local OpenAI-compatible /embeddings fake; records requests for asserts."""
+
+    seen: list[dict] = []
+    fail: bool = False
+
+    def log_message(self, format, *args):  # noqa: A002
+        pass
+
+    def do_POST(self):  # noqa: N802
+        length = int(self.headers.get("Content-Length") or 0)
+        payload = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+        type(self).seen.append({
+            "path": self.path,
+            "headers": {k.lower(): v for k, v in self.headers.items()},
+            "body": payload,
+        })
+        if type(self).fail:
+            data = b'{"error":{"message":"boom"}}'
+            self.send_response(500)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        inputs = payload.get("input") or []
+        data = []
+        for i, text in enumerate(inputs):
+            low = str(text).lower()
+            if "hiddenword" in low or "загадк" in low:
+                vec = [1.0, 0.0, 0.0]
+            elif "beta" in low:
+                vec = [0.0, 1.0, 0.0]
+            else:
+                vec = [0.0, 0.0, 1.0]
+            data.append({"index": i, "embedding": vec})
+        raw = json.dumps({"data": data, "model": payload.get("model")}).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+
+@pytest.fixture
+def fake_embed_server():
+    _FakeEmbeddingHandler.seen = []
+    _FakeEmbeddingHandler.fail = False
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _FakeEmbeddingHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_address[1]
+    try:
+        yield f"http://127.0.0.1:{port}/v1", _FakeEmbeddingHandler
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _http_cfg(base_url: str, **over):
+    cfg = _cfg(
+        recall_semantic_backend="http",
+        recall_semantic_model="gemini-embedding-2",
+        recall_semantic_base_url=base_url,
+        recall_semantic_api_key="test-key-123",
+    )
+    cfg.update(over)
+    return cfg
+
+
+def test_http_backend_preset_headers_and_candidates(env, monkeypatch, fake_embed_server):
+    base_url, handler = fake_embed_server
+    monkeypatch.setenv("LIVING_MEMORY_GLOBAL_DIR", str(env.global_dir))
+    monkeypatch.setenv("LIVING_MEMORY_MODEL_DIR", str(env.root / "models"))
+    monkeypatch.delenv("OPENCODE_API_KEY", raising=False)
+    monkeypatch.delenv("LIVING_MEMORY_SEMANTIC_API_KEY", raising=False)
+    env.add_memory("hidden-note", "Описание без ключевых слов", "The vault phrase is hiddenword-77.")
+    env.add_memory("beta-note", "beta facts", "beta body")
+    cfg = _http_cfg(base_url, recall_semantic_http_preset="opencode-go")
+
+    assert sr.http_backend_enabled(cfg) is True
+    assert sr._http_preset(cfg) == "opencode-go"
+    assert sr._http_base_url(cfg) == base_url
+    res = sr.semantic_candidates("расскажи загадку", env.memory_dir, cfg, env.state_dir)
+    assert [r["slug"] for r in res] == ["hidden-note"]
+    assert handler.seen, "expected at least one HTTP embedding request"
+    first = handler.seen[0]
+    assert first["path"] == "/v1/embeddings"
+    assert first["headers"].get("authorization") == "Bearer test-key-123"
+    assert first["headers"].get("x-opencode-session"), "Go preset must send session header"
+    assert "python" not in (first["headers"].get("user-agent") or "").lower() or \
+        first["headers"]["user-agent"] != "Python-urllib/3.x"
+    assert first["body"]["model"] == "gemini-embedding-2"
+    # candidates go through the HTTP path (docs batch + query); cache file exists
+    assert list(env.state_dir.glob("embed-cache-*.json"))
+
+
+def test_http_backend_generic_no_session_unless_enabled(env, monkeypatch, fake_embed_server):
+    base_url, handler = fake_embed_server
+    monkeypatch.setenv("LIVING_MEMORY_GLOBAL_DIR", str(env.global_dir))
+    env.add_memory("hidden-note", "Vault", "hiddenword inside")
+    cfg = _http_cfg(base_url)  # generic: no preset, no session header
+    assert sr.http_backend_enabled(cfg) is True
+    res = sr.semantic_candidates("загадка", env.memory_dir, cfg, env.state_dir)
+    assert [r["slug"] for r in res] == ["hidden-note"]
+    assert handler.seen
+    assert "x-opencode-session" not in handler.seen[0]["headers"]
+    # explicit opt-in adds it
+    handler.seen = []
+    cfg2 = _http_cfg(base_url, recall_semantic_http_session_header=True)
+    sr.semantic_candidates("загадка", env.memory_dir, cfg2, env.state_dir)
+    assert handler.seen and handler.seen[-1]["headers"].get("x-opencode-session")
+
+
+def test_http_backend_failure_falls_back_silently(env, monkeypatch, fake_embed_server):
+    base_url, handler = fake_embed_server
+    handler.fail = True
+    monkeypatch.setenv("LIVING_MEMORY_GLOBAL_DIR", str(env.global_dir))
+    env.add_memory("hidden-note", "Vault", "hiddenword inside")
+    cfg = _http_cfg(base_url)
+    assert sr.semantic_candidates("загадка", env.memory_dir, cfg, env.state_dir) == []
+    assert sr._build_vectors(env.memory_dir, cfg, env.state_dir) == 0
+
+
+def test_http_backend_disabled_by_local_and_mode_off(env, monkeypatch, fake_embed_server):
+    base_url, handler = fake_embed_server
+    monkeypatch.setenv("LIVING_MEMORY_GLOBAL_DIR", str(env.global_dir))
+    env.add_memory("hidden-note", "Vault", "hiddenword inside")
+    assert sr.http_backend_enabled(_cfg(recall_semantic_backend="local")) is False
+    assert sr.http_backend_enabled(_http_cfg(base_url)) is True
+    handler.seen = []
+    off = _http_cfg(base_url, recall_semantic_mode="off")
+    assert sr.semantic_candidates("загадка", env.memory_dir, off, env.state_dir) == []
+    assert handler.seen == []
 
 
 def test_qwen_query_prefix_only_for_qwen_models():

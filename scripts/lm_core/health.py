@@ -162,7 +162,14 @@ def build_doctor_report(project_root: Path, memory_dir: Path, state_dir: Path,
         warnings.append(f"config drift vs DEFAULT_CONFIG: {sorted(drift['changed']) + drift['missing_in_config'] + drift['extra_in_config']}")
     if err_7d:
         warnings.append(f"{len(err_7d)} hook error(s) in the last 7 days: {errors_by_hook}")
-    if not fastembed_ok:
+    try:
+        from semantic_recall import http_backend_enabled as _http_enabled
+        http_semantic = bool(_http_enabled(cfg))
+    except Exception:
+        http_semantic = False
+    if http_semantic:
+        pass  # HTTP embedding backend: fastembed/model cache not required
+    elif not fastembed_ok:
         warnings.append("fastembed not importable in this python: semantic recall is inactive")
     elif not model_cached:
         warnings.append("fastembed installed but model cache is empty: semantic recall will download on first use")

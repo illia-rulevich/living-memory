@@ -1,11 +1,26 @@
 #!/usr/bin/env python3
-"""Optional multilingual semantic recall layer (fastembed + numpy).
+"""Optional multilingual semantic recall layer (fastembed + numpy, or HTTP).
 
-When enabled (`recall_semantic_mode: auto` and `fastembed` importable), prompt
-recall can add one extra memory whose cosine similarity to the query is above
-`recall_semantic_min_cos` — this catches paraphrases and Russian query <-> English
-note matches that lexical BM25 misses. Every failure falls back to lexical-only:
+When enabled (`recall_semantic_mode: auto`), prompt recall can add one extra
+memory whose cosine similarity to the query is above `recall_semantic_min_cos`
+— this catches paraphrases and Russian query <-> English note matches that
+lexical BM25 misses. Every failure falls back to lexical-only:
 no exception ever escapes into the hooks.
+
+Backends:
+- `local` (default): fastembed ONNX model via `_load_model` / daemon.
+- `http`: OpenAI-compatible `/embeddings` endpoint. The built-in preset is
+  OpenCode Go (`recall_semantic_http_preset: opencode-go`): base URL
+  `https://opencode.ai/inference/go/openai/v1`, models
+  `text-embedding-3-small` / `qwen3-embedding-8b` / `gemini-embedding-2`.
+  Requires `Authorization: Bearer <key>`, `x-opencode-session: <uuid>` and a
+  non-generic `User-Agent` (Cloudflare rejects Python's default UA with 403).
+  Key resolution order: `recall_semantic_api_key` config -> env
+  (`OPENCODE_API_KEY` / `LIVING_MEMORY_SEMANTIC_API_KEY`) -> opencode DB
+  credential (`integration_id='opencode-go'`, JSON field `key`) -> auth.json.
+  For a generic endpoint set `recall_semantic_base_url` explicitly; the
+  session header is only sent for the opencode-go preset (or when
+  `recall_semantic_http_session_header: true`).
 
 Vectors for memory notes are cached in the project state dir and updated
 incrementally (only new/changed files are embedded). The embedding model cache
@@ -17,9 +32,13 @@ import hashlib
 import http.client
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
+import uuid
 from pathlib import Path
 
 import memory_core as mc
@@ -30,6 +49,156 @@ QWEN_QUERY_PREFIX = (
 )
 _MODEL = None
 _MODEL_NAME = ""
+
+# --- HTTP backend (OpenCode Go preset) -----------------------------------
+GO_EMBEDDING_BASE_URL = "https://opencode.ai/inference/go/openai/v1"
+GO_EMBEDDING_MODELS = ("text-embedding-3-small", "qwen3-embedding-8b", "gemini-embedding-2")
+_HTTP_UA = "living-memory-semantic-recall/1.0 (python; windows)"
+_HTTP_SESSION_ID = str(uuid.uuid4())
+_HTTP_KEY_CACHE: dict[str, str] = {}
+
+
+def http_backend_enabled(cfg: dict) -> bool:
+    backend = str(cfg.get("recall_semantic_backend") or "").strip().lower()
+    if backend in ("http", "remote", "openai", "opencode-go", "go"):
+        return True
+    if backend == "local":
+        # Explicit local wins even if a preset/base_url lingers in old configs;
+        # an explicit preset still implies HTTP (bench --semantic-preset path).
+        preset = str(cfg.get("recall_semantic_http_preset") or "").strip().lower()
+        return preset in ("opencode-go", "go")
+    preset = str(cfg.get("recall_semantic_http_preset") or "").strip().lower()
+    if preset in ("opencode-go", "go"):
+        return True
+    return bool(cfg.get("recall_semantic_base_url"))
+
+
+def _http_preset(cfg: dict) -> str:
+    preset = str(cfg.get("recall_semantic_http_preset") or "").strip().lower()
+    if preset:
+        return preset
+    base = str(cfg.get("recall_semantic_base_url") or "")
+    if "opencode.ai/inference/go" in base:
+        return "opencode-go"
+    return ""
+
+
+def _http_base_url(cfg: dict) -> str:
+    base = str(cfg.get("recall_semantic_base_url") or "").strip()
+    if not base and _http_preset(cfg) in ("opencode-go", "go"):
+        base = GO_EMBEDDING_BASE_URL
+    return base.rstrip("/")
+
+
+def _opencode_go_key() -> str:
+    """Active OpenCode Go API key from the local opencode DB (never printed)."""
+    if "opencode-go" in _HTTP_KEY_CACHE:
+        return _HTTP_KEY_CACHE["opencode-go"]
+    value = ""
+    db = Path.home() / ".local" / "share" / "opencode" / "opencode.db"
+    if db.exists():
+        try:
+            conn = sqlite3.connect(str(db))
+            row = conn.execute(
+                "select value from credential where integration_id='opencode-go' "
+                "and coalesce(active,0)=1 order by time_updated desc limit 1"
+            ).fetchone()
+            if row and row[0]:
+                obj = json.loads(str(row[0]))
+                if isinstance(obj, dict) and obj.get("key"):
+                    value = str(obj["key"])
+        except Exception:
+            value = ""
+    if not value:
+        auth = Path.home() / ".local" / "share" / "opencode" / "auth.json"
+        try:
+            if auth.exists():
+                data = json.loads(auth.read_text(encoding="utf-8"))
+                entry = data.get("opencode-go") if isinstance(data, dict) else None
+                if isinstance(entry, dict) and entry.get("key"):
+                    value = str(entry["key"])
+        except Exception:
+            pass
+    _HTTP_KEY_CACHE["opencode-go"] = value
+    return value
+
+
+def _http_api_key(cfg: dict) -> str:
+    configured = str(cfg.get("recall_semantic_api_key") or "").strip()
+    if configured:
+        return configured
+    for env_name in ("LIVING_MEMORY_SEMANTIC_API_KEY", "OPENCODE_API_KEY",
+                     "OPENCODE_GO_API_KEY"):
+        env_value = os.environ.get(env_name)
+        if env_value and env_value.strip():
+            return env_value.strip()
+    if _http_preset(cfg) in ("opencode-go", "go"):
+        return _opencode_go_key()
+    return ""
+
+
+def _http_headers(cfg: dict, api_key: str) -> dict:
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "Authorization": f"Bearer {api_key}",
+        "User-Agent": _HTTP_UA,
+    }
+    want_session = (
+        _http_preset(cfg) in ("opencode-go", "go")
+        or bool(cfg.get("recall_semantic_http_session_header"))
+    )
+    if want_session:
+        headers["x-opencode-session"] = _HTTP_SESSION_ID
+    return headers
+
+
+def _http_embed(cfg: dict, model_name: str, texts: list[str]) -> list | None:
+    """Embed texts via an OpenAI-compatible HTTP endpoint. None on any failure."""
+    if not texts:
+        return []
+    base_url = _http_base_url(cfg)
+    api_key = _http_api_key(cfg)
+    if not base_url or not api_key:
+        return None
+    try:
+        timeout = float(cfg.get("recall_semantic_http_timeout", 30.0))
+    except Exception:
+        timeout = 30.0
+    try:
+        chunk = max(1, int(cfg.get("recall_semantic_http_batch", 32)))
+    except Exception:
+        chunk = 32
+    import numpy as np
+    out: list = []
+    for start in range(0, len(texts), chunk):
+        part = [str(t) for t in texts[start:start + chunk]]
+        body = json.dumps(
+            {"model": model_name, "input": part}, ensure_ascii=False
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            f"{base_url}/embeddings", data=body, method="POST",
+            headers=_http_headers(cfg, api_key),
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=max(1.0, timeout)) as resp:
+                payload = json.loads(resp.read().decode("utf-8", "replace"))
+        except Exception:
+            return None
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(data, list) or len(data) != len(part):
+            return None
+        data.sort(key=lambda d: d.get("index", 0) if isinstance(d, dict) else 0)
+        for item in data:
+            vec = item.get("embedding") if isinstance(item, dict) else None
+            if not isinstance(vec, list) or not vec:
+                return None
+            a = np.asarray(vec, dtype=np.float32)
+            n = float((a * a).sum()) ** 0.5
+            if n > 0:
+                a = a / n
+            out.append(a)
+    return out if len(out) == len(texts) else None
 
 
 def query_input(query: str, cfg: dict, model_name: str | None = None) -> str:
@@ -421,9 +590,13 @@ def _build_vectors(memory_dir: Path, cfg: dict, state_dir: Path) -> int:
         return 0
     texts = [_doc_text(e, max_chars) for _, e in to_embed]
     vecs = None
+    if http_backend_enabled(cfg):
+        vecs = _http_embed(cfg, model_name, texts)
+        if vecs is not None and len(vecs) != len(texts):
+            vecs = None
     # A sync rebuild in a hook can reuse the warm daemon; the detached builder
     # (LIVING_MEMORY_BG=1) embeds directly so it never blocks daemon queries.
-    if daemon_enabled(cfg) and os.environ.get("LIVING_MEMORY_BG") != "1":
+    if vecs is None and daemon_enabled(cfg) and os.environ.get("LIVING_MEMORY_BG") != "1":
         try:
             build_timeout = float(cfg.get("recall_semantic_daemon_build_timeout", 60.0))
         except Exception:
@@ -432,10 +605,12 @@ def _build_vectors(memory_dir: Path, cfg: dict, state_dir: Path) -> int:
         if vecs is not None and len(vecs) != len(texts):
             vecs = None
     if vecs is None:
-        model = _load_model(cfg)
+        model = _load_model(cfg) if not http_backend_enabled(cfg) else None
         if model is None:
             return 0
         vecs = _embed(model, texts)
+    if vecs is None:
+        return 0
     for (key, e), vec in zip(to_embed, vecs):
         items[key] = {"mtime_ns": e.get("mtime_ns"), "size": e.get("size"), "vec": vec}
     live = set(keys)
@@ -474,7 +649,11 @@ def _spawn_bg(memory_dir: Path, cfg: dict, state_dir: Path) -> bool:
         env["LIVING_MEMORY_BG"] = "1"
         keys = {k: cfg.get(k) for k in (
             "recall_semantic_mode", "recall_semantic_model", "recall_semantic_min_cos",
-            "recall_semantic_doc_chars")}
+            "recall_semantic_gate_cos", "recall_semantic_doc_chars",
+            "recall_semantic_backend", "recall_semantic_http_preset",
+            "recall_semantic_base_url", "recall_semantic_api_key",
+            "recall_semantic_http_timeout", "recall_semantic_http_batch",
+            "recall_semantic_http_session_header", "recall_semantic_query_prefix")}
         kwargs = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                       stderr=subprocess.DEVNULL, env=env, close_fds=True)
         if os.name == "nt":
@@ -501,6 +680,13 @@ def prewarm_async(memory_dir: Path, cfg: dict, state_dir: Path) -> bool:
         return False
     try:
         model_name = str(cfg.get("recall_semantic_model") or DEFAULT_MODEL)
+        if http_backend_enabled(cfg):
+            # HTTP preset: no local daemon/model cache; background-build a cold cache.
+            _, _, _, _, _, to_embed = _missing_and_entries(Path(memory_dir), cfg, Path(state_dir), model_name)
+            sync_max = int(cfg.get("recall_semantic_sync_max_embed", 25))
+            if len(to_embed) > sync_max:
+                return _spawn_bg(Path(memory_dir), cfg, Path(state_dir))
+            return False
         if daemon_enabled(cfg) and _model_cache_present():
             ensure_daemon(cfg, Path(state_dir))
         _, _, _, _, _, to_embed = _missing_and_entries(Path(memory_dir), cfg, Path(state_dir), model_name)
@@ -534,7 +720,7 @@ def semantic_candidates(query: str, memory_dir: Path, cfg: dict, state_dir: Path
             return []
         if to_embed:
             sync_max = int(cfg.get("recall_semantic_sync_max_embed", 25))
-            if len(to_embed) > sync_max and os.environ.get("LIVING_MEMORY_BG") != "1":
+            if len(to_embed) > sync_max and os.environ.get("LIVING_MEMORY_BG") != "1" and not http_backend_enabled(cfg):
                 # Big cold/invalidated cache: build in the background, lexical-only for now.
                 _spawn_bg(Path(memory_dir), cfg, Path(state_dir))
                 return []
@@ -543,21 +729,28 @@ def semantic_candidates(query: str, memory_dir: Path, cfg: dict, state_dir: Path
             items = cache["items"]
         qtext = query_input(str(query)[:2000], cfg, model_name)
         qvec = None
-        if daemon_enabled(cfg):
-            vecs = daemon_embed([qtext], cfg, Path(state_dir))
+        if http_backend_enabled(cfg):
+            vecs = _http_embed(cfg, model_name, [qtext])
             if vecs:
                 qvec = vecs[0]
             else:
-                # Start the daemon detached for the next prompts; this call falls
-                # back to direct in-process embedding.
-                ensure_daemon(cfg, Path(state_dir))
-        if qvec is None:
-            model = _load_model(cfg)
-            if model is None:
                 return []
-            qvec = _embed(model, [qtext])[0]
+        if qvec is None and not http_backend_enabled(cfg):
             if daemon_enabled(cfg):
-                ensure_daemon(cfg, Path(state_dir))
+                vecs = daemon_embed([qtext], cfg, Path(state_dir))
+                if vecs:
+                    qvec = vecs[0]
+                else:
+                    # Start the daemon detached for the next prompts; this call falls
+                    # back to direct in-process embedding.
+                    ensure_daemon(cfg, Path(state_dir))
+            if qvec is None:
+                model = _load_model(cfg)
+                if model is None:
+                    return []
+                qvec = _embed(model, [qtext])[0]
+                if daemon_enabled(cfg):
+                    ensure_daemon(cfg, Path(state_dir))
         scored: list[tuple[float, dict]] = []
         seen_slugs: set[str] = set()
         for key, e in zip(keys, entries):

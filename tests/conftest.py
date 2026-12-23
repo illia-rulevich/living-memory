@@ -189,6 +189,10 @@ class Env:
 def _isolate_global_dir(tmp_path, monkeypatch):
     # Never let in-process tests see the real ~/.claude/living-memory/global.
     monkeypatch.setenv("LIVING_MEMORY_GLOBAL_DIR", str(tmp_path / "global-memory-default"))
+    # Point the shared daemon dir at tmp so a live machine daemon can never
+    # answer in-process test queries with real vectors (defeats fastembed fakes).
+    # Daemon tests opt back in explicitly via LIVING_MEMORY_EMBED_DAEMON=1.
+    monkeypatch.setenv("LIVING_MEMORY_DAEMON_DIR", str(tmp_path / "daemon"))
 
 
 @pytest.fixture

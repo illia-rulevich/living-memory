@@ -101,7 +101,9 @@ class PluginAdapter:
 
     name = "plugin"
 
-    def __init__(self, semantic: bool = False, semantic_model: str | None = None):
+    def __init__(self, semantic: bool = False, semantic_model: str | None = None,
+                 semantic_backend: str | None = None, semantic_preset: str | None = None,
+                 semantic_min_cos: float | None = None, semantic_gate_cos: float | None = None):
         self.semantic = bool(semantic)
         self.root = Path(tempfile.mkdtemp(prefix="lm-bench-"))
         self.project = self.root / "project"
@@ -122,6 +124,14 @@ class PluginAdapter:
         self.cfg = mc.load_config(self.project)
         if semantic_model:
             self.cfg["recall_semantic_model"] = semantic_model
+        if semantic_backend:
+            self.cfg["recall_semantic_backend"] = semantic_backend
+        if semantic_preset:
+            self.cfg["recall_semantic_http_preset"] = semantic_preset
+        if semantic_min_cos is not None:
+            self.cfg["recall_semantic_min_cos"] = semantic_min_cos
+        if semantic_gate_cos is not None:
+            self.cfg["recall_semantic_gate_cos"] = semantic_gate_cos
         self._limit = int(self.cfg.get("recall_limit", 2))
 
     def prepare(self, corpus: list[dict]) -> None:
@@ -293,9 +303,16 @@ def score_cases(cases: list[dict], returned: dict[str, list[str]]) -> dict:
 
 
 def run_benchmark(dataset_dir: Path = DATASET, adapter_name: str = "plugin",
-                  semantic: bool = False, semantic_model: str | None = None) -> dict:
+                  semantic: bool = False, semantic_model: str | None = None,
+                  semantic_backend: str | None = None, semantic_preset: str | None = None,
+                  semantic_min_cos: float | None = None,
+                  semantic_gate_cos: float | None = None) -> dict:
     if adapter_name == "plugin":
-        adapter = PluginAdapter(semantic=semantic, semantic_model=semantic_model)
+        adapter = PluginAdapter(semantic=semantic, semantic_model=semantic_model,
+                                semantic_backend=semantic_backend,
+                                semantic_preset=semantic_preset,
+                                semantic_min_cos=semantic_min_cos,
+                                semantic_gate_cos=semantic_gate_cos)
     else:
         raise SystemExit(f"unknown adapter: {adapter_name}")
     try:
@@ -358,16 +375,29 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--adapter", default="plugin")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--semantic", action="store_true",
-                    help="enable the optional semantic add-on (needs fastembed in the running python)")
+                    help="enable the optional semantic add-on (needs fastembed, or HTTP backend below)")
     ap.add_argument("--semantic-model", default=None,
                     help="override recall_semantic_model for this run (e.g. a smaller cached model)")
+    ap.add_argument("--semantic-backend", default=None,
+                    help="semantic backend: local (fastembed) or http (OpenAI-compatible); default from config")
+    ap.add_argument("--semantic-preset", default=None,
+                    help="HTTP preset: opencode-go (Go base URL + session header + local key); "
+                         "implies --semantic-backend http")
+    ap.add_argument("--semantic-min-cos", type=float, default=None,
+                    help="override recall_semantic_min_cos for this run")
+    ap.add_argument("--semantic-gate-cos", type=float, default=None,
+                    help="override recall_semantic_gate_cos for this run")
     ap.add_argument("--label", default="")
     ap.add_argument("--write-baseline", action="store_true",
                     help="write measured metrics to <dataset>/baseline.json")
     args = ap.parse_args(argv)
     dataset_dir = Path(args.dataset).resolve()
     report = run_benchmark(dataset_dir, args.adapter, semantic=args.semantic,
-                           semantic_model=args.semantic_model)
+                           semantic_model=args.semantic_model,
+                           semantic_backend=args.semantic_backend,
+                           semantic_preset=args.semantic_preset,
+                           semantic_min_cos=args.semantic_min_cos,
+                           semantic_gate_cos=args.semantic_gate_cos)
     if args.write_baseline:
         baseline = {
             "version": 1,
