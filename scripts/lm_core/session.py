@@ -14,6 +14,7 @@ from pathlib import Path
 from recall_text import redact_secrets
 
 from .config import *
+from .proc import popen_detached, worker_cmd
 from .store import *
 from .store import _acquire_index_lock
 from .recall import clip
@@ -562,32 +563,12 @@ def spawn_extractor(ctx: Ctx) -> bool:
     env = dict(os.environ)
     env.pop("CLAUDECODE", None)
     env["LIVING_MEMORY_BG"] = "1"
-    python_exe = sys.executable
-    if os.name == "nt":
-        # Prefer pythonw.exe so the background extractor has no console object at all.
-        pyw = Path(sys.executable).with_name("pythonw.exe")
-        if pyw.exists():
-            python_exe = str(pyw)
-    cmd = [
-        python_exe,
-        str(Path(__file__).resolve().parents[1] / "reflect_bg.py"),
+    cmd = worker_cmd(
+        Path(__file__).resolve().parents[1] / "reflect_bg.py",
         ctx.session_id,
-        str(ctx.transcript_path),
-        str(ctx.cwd),
-    ]
-    kwargs = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                  stderr=subprocess.DEVNULL, env=env, close_fds=True)
-    if os.name == "nt":
-        DETACHED_PROCESS = 0x00000008
-        CREATE_NEW_PROCESS_GROUP = 0x00000200
-        CREATE_NO_WINDOW = 0x08000000
-        kwargs["creationflags"] = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
-        si = subprocess.STARTUPINFO()
-        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-        si.wShowWindow = 0
-        kwargs["startupinfo"] = si
-    else:
-        kwargs["start_new_session"] = True
-    subprocess.Popen(cmd, **kwargs)
+        ctx.transcript_path,
+        ctx.cwd,
+    )
+    popen_detached(cmd, env=env)
     return True
 
