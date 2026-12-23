@@ -36,6 +36,7 @@ from memory_core import (
     extract_json,
     extract_recall_events,
 )
+from lm_core.proc import popen_detached, worker_cmd
 from reflect_bg import build_reassess_prompt, call_model
 
 
@@ -152,16 +153,11 @@ def select_sessions(rows: list[dict], *, force: bool = False,
 
 
 def spawn_detached(args: argparse.Namespace, cwd: Path, state_dir: Path, model: str) -> int:
-    python_exe = sys.executable
-    if os.name == "nt":
-        pyw = Path(sys.executable).with_name("pythonw.exe")
-        if pyw.exists():
-            python_exe = str(pyw)
-    cmd = [
-        python_exe, str(Path(__file__).resolve()),
+    cmd = worker_cmd(
+        Path(__file__).resolve(),
         "--cwd", str(cwd), "--state-dir", str(state_dir),
         "--model", model, "--sleep", str(args.sleep), "--timeout", str(args.timeout),
-    ]
+    )
     if args.force:
         cmd.append("--force")
     if args.limit:
@@ -176,20 +172,7 @@ def spawn_detached(args: argparse.Namespace, cwd: Path, state_dir: Path, model: 
     env.pop("CLAUDECODE", None)
     env["LIVING_MEMORY_BG"] = "1"
     env["LIVING_MEMORY_REASSESS_CHILD"] = "1"
-    kwargs: dict = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL, env=env, close_fds=True)
-    if os.name == "nt":
-        DETACHED_PROCESS = 0x00000008
-        CREATE_NEW_PROCESS_GROUP = 0x00000200
-        CREATE_NO_WINDOW = 0x08000000
-        kwargs["creationflags"] = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
-        si = subprocess.STARTUPINFO()
-        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-        si.wShowWindow = 0
-        kwargs["startupinfo"] = si
-    else:
-        kwargs["start_new_session"] = True
-    proc = subprocess.Popen(cmd, **kwargs)
+    proc = popen_detached(cmd, env=env)
     print(
         f"Started background recall reassessment (pid={proc.pid}); "
         f"log: {state_dir / 'recall-reassess.log'}"

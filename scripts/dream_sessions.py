@@ -21,6 +21,7 @@ from pathlib import Path
 from memory_core import (
     Ctx,
     analyze_transcript,
+    hidden_kwargs,
     is_session_processed,
     mark_session_processed,
     slugify_project,
@@ -95,10 +96,7 @@ def main(argv: list[str]) -> int:
         env.pop("CLAUDECODE", None)
         cmd = [sys.executable, str(SCRIPTS_DIR / "reflect_bg.py"), path.stem, str(path), str(cwd)]
         print(f"  processing: {label} ...", flush=True)
-        kwargs = {}
-        if os.name == "nt":
-            kwargs["creationflags"] = 0x08000000  # CREATE_NO_WINDOW
-        proc = subprocess.run(cmd, capture_output=True, env=env, timeout=300, **kwargs)
+        proc = subprocess.run(cmd, capture_output=True, env=env, timeout=300, **hidden_kwargs())
         if proc.returncode == 0:
             processed += 1
             print("    done")
