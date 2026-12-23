@@ -51,6 +51,10 @@ class Env:
         self.project = root / "proj"
         self.project.mkdir()
         (self.project / ".claude").mkdir()
+        # Hook subprocesses must not pick up the machine's config.local.json
+        # (e.g. a live HTTP embedding backend): pin semantic recall off.
+        (self.project / ".claude" / "living-memory.json").write_text(
+            json.dumps({"recall_semantic_mode": "off"}), encoding="utf-8")
         self.proj_dir = root / "claude_projects" / "-tmp-proj"
         self.proj_dir.mkdir(parents=True)
         self.memory_dir = self.proj_dir / "memory"
@@ -159,7 +163,17 @@ class Env:
     def project_config(self, data: dict) -> Path:
         p = self.project / ".claude" / "living-memory.json"
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        merged = {}
+        if p.exists():
+            try:
+                merged = json.loads(p.read_text(encoding="utf-8"))
+            except Exception:
+                merged = {}
+        if isinstance(merged, dict):
+            merged.update(data)
+        else:
+            merged = dict(data)
+        p.write_text(json.dumps(merged, ensure_ascii=False), encoding="utf-8")
         return p
 
     def write_transcript(self, entries: list[dict]) -> None:

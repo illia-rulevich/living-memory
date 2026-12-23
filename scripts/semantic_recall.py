@@ -44,6 +44,7 @@ from __future__ import annotations
 import hashlib
 import http.client
 import json
+import socket
 import os
 import sqlite3
 import subprocess
@@ -186,6 +187,52 @@ def _http_headers(cfg: dict, api_key: str) -> dict:
     return headers
 
 
+def _ipv4_first_create_connection(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT,
+                                  source_address=None):
+    """socket.create_connection that tries IPv4 before IPv6.
+
+    Hosts behind dual-stack CDNs advertise AAAA records even when the local
+    network blackholes IPv6 (typical WSL/Docker); the default address order
+    then stalls each request for the connect timeout before falling back.
+    """
+    host, port = address
+    infos = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+    infos.sort(key=lambda i: 0 if i[0] == socket.AF_INET else 1)
+    last_exc = None
+    for family, socktype, proto, _, sockaddr in infos:
+        sock = socket.socket(family, socktype, proto)
+        try:
+            if timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                sock.settimeout(timeout)
+            if source_address:
+                sock.bind(source_address)
+            sock.connect(sockaddr)
+            return sock
+        except OSError as exc:
+            last_exc = exc
+            try:
+                sock.close()
+            except OSError:
+                pass
+    if last_exc is not None:
+        raise last_exc
+    raise OSError(f"getaddrinfo returned no addresses for {host!r}")
+
+
+class _IPv4FirstHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, host, **kwargs):
+        super().__init__(host, **kwargs)
+        self._create_connection = _ipv4_first_create_connection
+
+
+class _IPv4FirstHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_IPv4FirstHTTPSConnection, req, context=self._context)
+
+
+_HTTP_OPENER = urllib.request.build_opener(_IPv4FirstHTTPSHandler())
+
+
 def _http_embed(cfg: dict, model_name: str, texts: list[str],
                 state_dir: Path | None = None) -> list | None:
     """Embed texts via an OpenAI-compatible HTTP endpoint. None on any failure."""
@@ -216,7 +263,7 @@ def _http_embed(cfg: dict, model_name: str, texts: list[str],
             headers=_http_headers(cfg, api_key),
         )
         try:
-            with urllib.request.urlopen(req, timeout=max(1.0, timeout)) as resp:
+            with _HTTP_OPENER.open(req, timeout=max(1.0, timeout)) as resp:
                 payload = json.loads(resp.read().decode("utf-8", "replace"))
         except Exception:
             _mark_http_failure(state_dir, model_name)

@@ -66,6 +66,7 @@ def _cfg(**over):
 def _local_project_config(env):
     """Pin a subprocess hook run to the local fake-fastembed backend."""
     env.project_config({
+        "recall_semantic_mode": "auto",
         "recall_semantic_backend": "local",
         "recall_semantic_http_preset": "",
         "recall_semantic_model": "Qwen/Qwen3-Embedding-0.6B-Q",
