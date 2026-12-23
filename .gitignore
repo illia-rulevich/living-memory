@@ -4,3 +4,6 @@ __pycache__/
 .living-memory-state/
 # stray nested clone (pending removal)
 living-memory/
+# Machine-local config (this PC runs the OpenCode Go HTTP embeddings preset;
+# the committed default in lm_core/config.py stays local fastembed).
+config.local.json

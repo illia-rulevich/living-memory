@@ -18,10 +18,13 @@ from .config import *
 def load_config(project_root: Path | None = None) -> dict:
     cfg = dict(DEFAULT_CONFIG)
     try:
-        if CONFIG_PATH.exists():
-            data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                cfg.update(data)
+        # Order: committed defaults -> plugin config.json -> machine-local
+        # config.local.json (gitignored) -> per-project override.
+        for cfg_path in (CONFIG_PATH, CONFIG_LOCAL_PATH):
+            if cfg_path.exists():
+                data = json.loads(cfg_path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    cfg.update(data)
         if project_root:
             proj_cfg = Path(project_root) / ".claude" / "living-memory.json"
             if proj_cfg.exists():

@@ -7,6 +7,9 @@ from pathlib import Path
 
 PLUGIN_DIR = Path(__file__).resolve().parents[2]
 CONFIG_PATH = PLUGIN_DIR / "config.json"
+# Machine-local override (gitignored): lets this PC run e.g. the OpenCode Go
+# HTTP embedding preset while the committed defaults stay local fastembed.
+CONFIG_LOCAL_PATH = PLUGIN_DIR / "config.local.json"
 
 
 def daemon_dir() -> Path:

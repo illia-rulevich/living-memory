@@ -50,13 +50,29 @@ def _fake_fastembed(monkeypatch):
 
 def _cfg(**over):
     cfg = dict(mc.DEFAULT_CONFIG)
-    # Local-path tests must never consult a live machine daemon (real vectors
-    # would silently replace the fake-fastembed expectations). Daemon tests
-    # in test_embed_daemon.py opt in explicitly.
+    # Local-path tests must exercise the fastembed fake, not the machine's
+    # HTTP default (DEFAULT_CONFIG now points at the Go preset) and never a
+    # live daemon. Daemon/HTTP tests opt in explicitly.
     cfg.update({"recall_semantic_mode": "auto", "recall_semantic_min_cos": 0.5,
+                "recall_semantic_gate_cos": 0.45,
+                "recall_semantic_backend": "local",
+                "recall_semantic_http_preset": "",
+                "recall_semantic_model": "Qwen/Qwen3-Embedding-0.6B-Q",
                 "recall_semantic_daemon": False})
     cfg.update(over)
     return cfg
+
+
+def _local_project_config(env):
+    """Pin a subprocess hook run to the local fake-fastembed backend."""
+    env.project_config({
+        "recall_semantic_backend": "local",
+        "recall_semantic_http_preset": "",
+        "recall_semantic_model": "Qwen/Qwen3-Embedding-0.6B-Q",
+        "recall_semantic_min_cos": 0.52,
+        "recall_semantic_gate_cos": 0.45,
+        "recall_semantic_daemon": False,
+    })
 
 
 def test_semantic_candidates_filter_rank_and_cache(env, monkeypatch, tmp_path):
@@ -129,6 +145,7 @@ def test_user_prompt_submit_adds_one_semantic_memory(env, monkeypatch, tmp_path)
         encoding="utf-8",
     )
     env.add_memory("hidden-note", "Vault phrase", "The vault phrase is hiddenword-77.")
+    _local_project_config(env)
     import numpy as _np
     np_site = os.path.dirname(os.path.dirname(_np.__file__))
     extra = {"PYTHONPATH": os.pathsep.join([str(fake_lib), np_site])}
@@ -328,6 +345,7 @@ def test_user_prompt_submit_semantic_top_reranks_lexical(env, tmp_path):
     )
     env.add_memory("lexical-a", "QZ123 config flag", "Alpha flag details.")
     env.add_memory("semantic-b", "Vault phrase", "The magnet phrase is hidden here.")
+    _local_project_config(env)
     import numpy as _np
     np_site = os.path.dirname(os.path.dirname(_np.__file__))
     extra = {"PYTHONPATH": os.pathsep.join([str(fake_lib), np_site])}
@@ -355,6 +373,7 @@ def test_user_prompt_submit_semantic_gate_drops_far_lexical_hit(env, tmp_path):
     )
     env.add_memory("lexical-a", "QZ123 config flag", "Flag details.")
     env.add_memory("semantic-c", "Vault phrase", "The magnet phrase lives here.")
+    _local_project_config(env)
     import numpy as _np
     np_site = os.path.dirname(os.path.dirname(_np.__file__))
     extra = {"PYTHONPATH": os.pathsep.join([str(fake_lib), np_site])}
