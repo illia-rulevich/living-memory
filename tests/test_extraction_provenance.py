@@ -74,10 +74,24 @@ def test_prompt_requires_feedback_evidence(env):
     _stats, digest = mc.analyze_transcript(env.transcript)
     prompt = reflect_bg.build_prompt(_ctx(env), digest)
     assert '"evidence"' in prompt
+    assert '"triggers"' in prompt
     assert "### User" in prompt
     assert "strict memory admission gate" in prompt
     assert "Most sessions should save NOTHING" in prompt
     assert "at most 2 memories" in prompt
+
+
+def test_extraction_saves_precise_triggers(env):
+    _stats, digest = mc.analyze_transcript(env.transcript)
+    data = {"memories": [{
+        "slug": "training-command", "title": "Training command", "type": "project",
+        "description": "Run train.py with the lora config", "body": "Use python train.py --config lora.yaml.",
+        "triggers": ["обучение", "чекпоинт", "training", "в", "training"],
+    }]}
+    res = reflect_bg.apply_extraction(_ctx(env), data, digest=digest)
+    assert res["memories_added"] == ["training-command"]
+    entry = mc.read_memory_entries(env.memory_dir)[0]
+    assert entry["triggers"] == ["обучение", "чекпоинт", "training"]
 
 
 def test_extraction_admission_limit_is_configurable(env):

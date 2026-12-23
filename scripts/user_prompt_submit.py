@@ -58,37 +58,27 @@ def main() -> int:
             ]
         memories = memories[:max(0, limit)]
 
-        # Optional semantic layer: a confident semantic top-1 outranks the
-        # lexical list (it may replace the weakest lexical slot); when it is
-        # already in the lexical list the lexical order is kept.
+        # Optional semantic layer: lexical hits keep their order (exact/identifier
+        # matches stay first); semantically far lexical hits are gated and free
+        # slots are filled with high-confidence semantic candidates.
         try:
-            from semantic_recall import semantic_candidates
-            max_add = max(0, int(cfg.get("recall_semantic_max_add", 1)))
+            from semantic_recall import hybrid_select_memories, semantic_candidates
+            max_add = max(0, int(cfg.get("recall_semantic_max_add", 2)))
             if max_add > 0:
                 scores: dict = {}
+                meta: dict = {}
                 cands = semantic_candidates(prompt, ctx.memory_dir, cfg, ctx.state_dir,
-                                            top_k=5, scores_out=scores)
-                seen = {m["slug"] for m in memories}
-                top = None
-                for c in cands:
-                    slug = c.get("slug")
-                    if not slug:
-                        continue
-                    if state is not None and recall_seen_recent(
-                        state, "memory", slug, int(c.get("mtime_ns") or 0), cfg
-                    ):
-                        continue
-                    top = c
-                    break
-                if top is not None and top["slug"] not in seen:
-                    memories = ([top] + memories[:max(0, limit - 1)])[:limit]
-                # Drop lexical hits that are semantically far from the query:
-                # off-domain prompts that merely share generic tokens otherwise
-                # inject plausible-looking noise.
-                gate_cos = float(cfg.get("recall_semantic_gate_cos", 0.45))
-                if scores and gate_cos > 0:
-                    memories = [m for m in memories
-                                if scores.get(m.get("slug"), 0.0) >= gate_cos]
+                                            top_k=max(5, limit + 3), scores_out=scores, meta=meta)
+                if state is not None:
+                    cands = [
+                        c for c in cands
+                        if c.get("slug") and not recall_seen_recent(
+                            state, "memory", c["slug"], int(c.get("mtime_ns") or 0), cfg
+                        )
+                    ]
+                memories = hybrid_select_memories(
+                    memories, cands, scores, cfg, meta=meta, limit=limit,
+                )
         except Exception as exc:
             ctx.log(f"user_prompt_submit semantic error: {exc!r}")
 

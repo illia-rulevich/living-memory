@@ -160,6 +160,26 @@ def test_user_prompt_submit_adds_one_semantic_memory(env, monkeypatch, tmp_path)
     assert again == {}
 
 
+def test_semantic_vectors_survive_metadata_only_note_edit(env, monkeypatch, tmp_path):
+    _fake_fastembed(monkeypatch)
+    monkeypatch.setenv("LIVING_MEMORY_GLOBAL_DIR", str(env.global_dir))
+    monkeypatch.setenv("LIVING_MEMORY_MODEL_DIR", str(tmp_path / "models"))
+    p = env.add_memory("hidden-note", "Vault", "hiddenword inside")
+    cfg = _cfg()
+    assert [r["slug"] for r in sr.semantic_candidates("загадка", env.memory_dir, cfg, env.state_dir)] == ["hidden-note"]
+    # Metadata-only frontmatter edit changes mtime/size, not description/body text.
+    text = p.read_text(encoding="utf-8")
+    p.write_text(text.replace("metadata:\n", 'triggers: ["новый алиас"]\nmetadata:\n'), encoding="utf-8")
+    FakeTextEmbedding.calls = []
+    assert [r["slug"] for r in sr.semantic_candidates("загадка", env.memory_dir, cfg, env.state_dir)] == ["hidden-note"]
+    assert len(FakeTextEmbedding.calls) == 1  # only the query, note was not re-embedded
+    # Body edit invalidates the cached vector (note + query re-embedded).
+    p.write_text(p.read_text(encoding="utf-8") + "\nchanged body", encoding="utf-8")
+    FakeTextEmbedding.calls = []
+    sr.semantic_candidates("загадка", env.memory_dir, cfg, env.state_dir)
+    assert len(FakeTextEmbedding.calls) >= 2
+
+
 def test_semantic_big_cold_cache_spawns_background_build(env, monkeypatch, tmp_path):
     _fake_fastembed(monkeypatch)
     monkeypatch.setenv("LIVING_MEMORY_GLOBAL_DIR", str(env.global_dir))
@@ -305,6 +325,48 @@ def test_http_backend_failure_falls_back_silently(env, monkeypatch, fake_embed_s
     assert sr._build_vectors(env.memory_dir, cfg, env.state_dir) == 0
 
 
+def test_http_failure_uses_local_fallback_and_cooldown(env, monkeypatch, fake_embed_server, tmp_path):
+    _fake_fastembed(monkeypatch)
+    base_url, handler = fake_embed_server
+    handler.fail = True
+    monkeypatch.setenv("LIVING_MEMORY_GLOBAL_DIR", str(env.global_dir))
+    model_dir = tmp_path / "models"
+    model_dir.mkdir(parents=True, exist_ok=True)
+    (model_dir / "cached-model.bin").write_text("x", encoding="utf-8")
+    monkeypatch.setenv("LIVING_MEMORY_MODEL_DIR", str(model_dir))
+    env.add_memory("hidden-note", "Vault", "hiddenword inside")
+    cfg = _http_cfg(
+        base_url,
+        recall_semantic_fallback_backend="local",
+        recall_semantic_fallback_model="Qwen/Qwen3-Embedding-0.6B-Q",
+        recall_semantic_fallback_min_cos=0.5,
+        recall_semantic_fallback_gate_cos=0.45,
+    )
+    scores: dict = {}
+    meta: dict = {}
+    res = sr.semantic_candidates("загадка", env.memory_dir, cfg, env.state_dir,
+                                 scores_out=scores, meta=meta)
+    assert [r["slug"] for r in res] == ["hidden-note"]
+    assert meta["backend"] == "local-fallback"
+    assert meta["model"] == "Qwen/Qwen3-Embedding-0.6B-Q"
+    assert meta["gate_cos"] == 0.45 and scores["hidden-note"] == 1.0
+    assert list(env.state_dir.glob("embed-cache-*.json"))
+    assert list(env.state_dir.glob("embed-http-fail-*.json"))
+    seen_after_first = len(handler.seen)
+    assert seen_after_first == 1, "failed HTTP attempt should mark cooldown"
+    # During cooldown HTTP is skipped entirely and the local fallback is used.
+    res2 = sr.semantic_candidates("загадка", env.memory_dir, cfg, env.state_dir)
+    assert [r["slug"] for r in res2] == ["hidden-note"]
+    assert len(handler.seen) == seen_after_first
+    # Cooldown disabled -> HTTP is retried; a successful call clears the marker.
+    handler.fail = False
+    cfg2 = dict(cfg, recall_semantic_http_fail_cooldown_seconds=0)
+    res3 = sr.semantic_candidates("загадка", env.memory_dir, cfg2, env.state_dir)
+    assert [r["slug"] for r in res3] == ["hidden-note"]
+    assert len(handler.seen) > seen_after_first
+    assert not list(env.state_dir.glob("embed-http-fail-*.json"))
+
+
 def test_http_backend_disabled_by_local_and_mode_off(env, monkeypatch, fake_embed_server):
     base_url, handler = fake_embed_server
     monkeypatch.setenv("LIVING_MEMORY_GLOBAL_DIR", str(env.global_dir))
@@ -326,7 +388,55 @@ def test_qwen_query_prefix_only_for_qwen_models():
     assert sr.query_input("hello", dict(qwen, recall_semantic_query_prefix="X:")).startswith("X:hello")
 
 
-def test_user_prompt_submit_semantic_top_reranks_lexical(env, tmp_path):
+def test_hybrid_select_memories_gates_fills_and_preserves_lexical_order():
+    cfg = {"recall_limit": 2, "recall_semantic_max_add": 2}
+    meta = {"min_cos": 0.5, "gate_cos": 0.45, "fill_cos": 0.56}
+    lex = [{"slug": "lex1"}, {"slug": "lex2"}]
+    cands = [
+        {"slug": "s1", "_cos": 0.90},
+        {"slug": "s2", "_cos": 0.60},
+        {"slug": "s3", "_cos": 0.55},
+    ]
+    # lex2 fails the semantic gate; lex1 stays first; free slot is filled by s1.
+    scores = {"lex1": 0.70, "lex2": 0.40, "s1": 0.90, "s2": 0.60, "s3": 0.55}
+    out = sr.hybrid_select_memories(lex, cands, scores, cfg, meta=meta, limit=2)
+    assert [m["slug"] for m in out] == ["lex1", "s1"]
+
+    # With a lexical anchor, a semantic fill must reach fill_cos.
+    meta_strict = dict(meta, fill_cos=0.95)
+    out2 = sr.hybrid_select_memories(lex, cands, scores, cfg, meta=meta_strict, limit=2)
+    assert [m["slug"] for m in out2] == ["lex1"]
+
+    # No lexical anchor: min_cos is enough, up to max_add semantic notes.
+    scores_none = {"s1": 0.90, "s2": 0.60, "s3": 0.55}
+    out3 = sr.hybrid_select_memories([], cands, scores_none, cfg, meta=meta, limit=2)
+    assert [m["slug"] for m in out3] == ["s1", "s2"]
+    cfg_one = dict(cfg, recall_semantic_max_add=1)
+    out4 = sr.hybrid_select_memories([], cands, scores_none, cfg_one, meta=meta, limit=2)
+    assert [m["slug"] for m in out4] == ["s1"]
+
+    # Notes without a cached vector cannot be gated and keep their slot.
+    lex_uncached = [{"slug": "new-note"}, {"slug": "lex2"}]
+    out5 = sr.hybrid_select_memories(lex_uncached, cands, {"lex2": 0.1, "s1": 0.9},
+                                     cfg, meta=meta, limit=2)
+    assert [m["slug"] for m in out5] == ["new-note", "s1"]
+
+
+def test_semantic_candidates_cleans_attachment_paths_from_query(env, monkeypatch, tmp_path):
+    _fake_fastembed(monkeypatch)
+    monkeypatch.setenv("LIVING_MEMORY_GLOBAL_DIR", str(env.global_dir))
+    monkeypatch.setenv("LIVING_MEMORY_MODEL_DIR", str(tmp_path / "models"))
+    env.add_memory("hidden-note", "Описание", "The vault phrase is hiddenword-77.")
+    sr.semantic_candidates(
+        "@C:/Users/user/AppData/Local/JetBrains/AIR/prompt-attachments/AIR_Screenshot_2026.png\n\nзагадка",
+        env.memory_dir, _cfg(), env.state_dir,
+    )
+    queries = [c for c in FakeTextEmbedding.calls if "загадк" in c.lower()]
+    assert queries, FakeTextEmbedding.calls
+    assert all("AIR_Screenshot" not in c and "prompt-attachments" not in c for c in queries)
+
+
+def test_user_prompt_submit_semantic_keeps_lexical_first_and_fills_second(env, tmp_path):
     pytest.importorskip("numpy")
     fake_lib = tmp_path / "fake_lib"
     fake_lib.mkdir()
@@ -352,7 +462,8 @@ def test_user_prompt_submit_semantic_top_reranks_lexical(env, tmp_path):
     out = env.hook_json("user_prompt_submit.py", env.event(prompt="QZ123 querymarker"), extra_env=extra)
     ctx = out["hookSpecificOutput"]["additionalContext"]
     assert "semantic-b" in ctx and "lexical-a" in ctx
-    assert ctx.index("semantic-b") < ctx.index("lexical-a")
+    # Exact lexical hit keeps top-1; high-confidence semantic fills the second slot.
+    assert ctx.index("lexical-a") < ctx.index("semantic-b")
 
 
 def test_user_prompt_submit_semantic_gate_drops_far_lexical_hit(env, tmp_path):

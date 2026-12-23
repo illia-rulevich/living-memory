@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Optional multilingual semantic recall layer (fastembed + numpy, or HTTP).
 
-When enabled (`recall_semantic_mode: auto`), prompt recall can add one extra
-memory whose cosine similarity to the query is above `recall_semantic_min_cos`
-— this catches paraphrases and Russian query <-> English note matches that
-lexical BM25 misses. Every failure falls back to lexical-only:
-no exception ever escapes into the hooks.
+When enabled (`recall_semantic_mode: auto`), prompt recall combines lexical
+BM25F hits with semantic candidates: lexical hits keep their order but are
+gated out when their cosine is below `recall_semantic_gate_cos`, and free
+slots are filled from notes whose cosine is above `recall_semantic_min_cos`
+(or the stricter `recall_semantic_fill_cos` when a lexical hit already exists),
+up to `recall_semantic_max_add`. This catches paraphrases and Russian query <->
+English note matches that lexical BM25 misses. Every failure falls back to
+lexical-only: no exception ever escapes into the hooks.
 
 Backends:
 - `local` (default): fastembed ONNX model via `_load_model` / daemon.
@@ -25,6 +28,16 @@ Backends:
 Vectors for memory notes are cached in the project state dir and updated
 incrementally (only new/changed files are embedded). The embedding model cache
 lives in ~/.claude/living-memory/models (override LIVING_MEMORY_MODEL_DIR).
+
+Resilience: a failed HTTP embedding call records a cooldown marker in the
+state dir (`recall_semantic_http_fail_cooldown_seconds`, default 300) so later
+prompts skip the dead endpoint instead of waiting for timeouts; when
+`recall_semantic_fallback_backend: local` is set (and fastembed plus its model
+cache are present) recall transparently falls back to local vectors built with
+`recall_semantic_fallback_model` and its own cosine thresholds
+(`recall_semantic_fallback_min_cos` / `recall_semantic_fallback_gate_cos`).
+`semantic_candidates(..., meta=...)` reports the active backend/model/gate_cos
+so callers use the right cosine scale when gating lexical hits.
 """
 from __future__ import annotations
 
@@ -42,6 +55,8 @@ import uuid
 from pathlib import Path
 
 import memory_core as mc
+
+from lm_core.proc import popen_detached, worker_cmd
 
 DEFAULT_MODEL = "Qwen/Qwen3-Embedding-0.6B-Q"
 QWEN_QUERY_PREFIX = (
@@ -171,13 +186,16 @@ def _http_headers(cfg: dict, api_key: str) -> dict:
     return headers
 
 
-def _http_embed(cfg: dict, model_name: str, texts: list[str]) -> list | None:
+def _http_embed(cfg: dict, model_name: str, texts: list[str],
+                state_dir: Path | None = None) -> list | None:
     """Embed texts via an OpenAI-compatible HTTP endpoint. None on any failure."""
     if not texts:
         return []
     base_url = _http_base_url(cfg)
     api_key = _http_api_key(cfg)
     if not base_url or not api_key:
+        return None
+    if state_dir is not None and http_in_cooldown(cfg, state_dir, model_name):
         return None
     try:
         timeout = float(cfg.get("recall_semantic_http_timeout", 30.0))
@@ -201,17 +219,23 @@ def _http_embed(cfg: dict, model_name: str, texts: list[str]) -> list | None:
             with urllib.request.urlopen(req, timeout=max(1.0, timeout)) as resp:
                 payload = json.loads(resp.read().decode("utf-8", "replace"))
         except Exception:
+            _mark_http_failure(state_dir, model_name)
             return None
         data = payload.get("data") if isinstance(payload, dict) else None
         if not isinstance(data, list) or len(data) != len(part):
+            _mark_http_failure(state_dir, model_name)
             return None
         data.sort(key=lambda d: d.get("index", 0) if isinstance(d, dict) else 0)
         for item in data:
             vec = item.get("embedding") if isinstance(item, dict) else None
             if not isinstance(vec, list) or not vec:
+                _mark_http_failure(state_dir, model_name)
                 return None
             out.append(_normalize_vec(vec))
-    return out if len(out) == len(texts) else None
+    if len(out) != len(texts):
+        return None
+    _clear_http_failure(state_dir, model_name)
+    return out
 
 
 def query_input(query: str, cfg: dict, model_name: str | None = None) -> str:
@@ -278,6 +302,48 @@ def daemon_enabled(cfg: dict) -> bool:
 
 def _model_tag(model_name: str) -> str:
     return hashlib.sha1(str(model_name).encode("utf-8")).hexdigest()[:8]
+
+
+def _http_fail_path(state_dir: Path, model_name: str) -> Path:
+    return Path(state_dir) / f"embed-http-fail-{_model_tag(model_name)}.json"
+
+
+def http_in_cooldown(cfg: dict, state_dir: Path, model_name: str) -> bool:
+    """True while recent HTTP embedding failures suppress further attempts."""
+    try:
+        cooldown = float(cfg.get("recall_semantic_http_fail_cooldown_seconds", 300.0) or 0.0)
+    except Exception:
+        cooldown = 300.0
+    if cooldown <= 0 or state_dir is None:
+        return False
+    try:
+        data = json.loads(_http_fail_path(state_dir, model_name).read_text(encoding="utf-8"))
+        failed_at = float(data.get("ts") if isinstance(data, dict) else 0.0)
+        return failed_at > 0 and (time.time() - failed_at) < cooldown
+    except Exception:
+        return False
+
+
+def _mark_http_failure(state_dir: Path | None, model_name: str) -> None:
+    if state_dir is None:
+        return
+    try:
+        p = _http_fail_path(state_dir, model_name)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps({"ts": time.time()}), encoding="utf-8")
+        os.replace(tmp, p)
+    except Exception:
+        pass
+
+
+def _clear_http_failure(state_dir: Path | None, model_name: str) -> None:
+    if state_dir is None:
+        return
+    try:
+        _http_fail_path(state_dir, model_name).unlink(missing_ok=True)
+    except Exception:
+        pass
 
 
 def daemon_status_path(state_dir: Path, model_name: str) -> Path:
@@ -457,17 +523,13 @@ def ensure_daemon(cfg: dict, state_dir: Path) -> bool:
             idle = int(cfg.get("recall_semantic_daemon_idle_seconds", 3600))
         except Exception:
             idle = 3600
-        kwargs = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                      stderr=subprocess.DEVNULL, env=env, close_fds=True)
-        if os.name == "nt":
-            kwargs["creationflags"] = 0x00000008 | 0x00000200 | 0x08000000
-        else:
-            kwargs["start_new_session"] = True
-        subprocess.Popen(
-            [sys.executable, str(Path(__file__).resolve().parent / "embed_daemon.py"),
-             "--state-dir", str(state_dir), "--model", model_name,
-             "--idle-seconds", str(idle)],
-            **kwargs,
+        popen_detached(
+            worker_cmd(
+                Path(__file__).resolve().parent / "embed_daemon.py",
+                "--state-dir", state_dir, "--model", model_name,
+                "--idle-seconds", idle,
+            ),
+            env=env,
         )
         return True
     except Exception:
@@ -547,6 +609,10 @@ def _doc_text(entry: dict, max_chars: int) -> str:
     return f"{desc}\n{body}".strip()[:max_chars]
 
 
+def _doc_sha(entry: dict, max_chars: int) -> str:
+    return hashlib.sha1(_doc_text(entry, max_chars).encode("utf-8", errors="replace")).hexdigest()
+
+
 def _entry_to_recall(entry: dict, cos: float) -> dict:
     body = str(entry.get("body") or "")
     return {
@@ -581,13 +647,20 @@ def _missing_and_entries(memory_dir: Path, cfg: dict, state_dir: Path, model_nam
     items: dict = cache["items"]
     keys: list[str] = []
     to_embed: list[tuple[str, dict]] = []
+    max_chars = int(cfg.get("recall_semantic_doc_chars", 900))
     for e in entries:
         key = str(Path(e["path"]).resolve())
         keys.append(key)
         rec = items.get(key)
-        if not (isinstance(rec, dict) and rec.get("mtime_ns") == e.get("mtime_ns")
-                and rec.get("size") == e.get("size") and rec.get("vec") is not None):
-            to_embed.append((key, e))
+        text_sha = _doc_sha(e, max_chars)
+        # Content hash is authoritative: frontmatter/metadata edits (triggers,
+        # paths) change mtime/size but not the embedded description+body text.
+        if isinstance(rec, dict) and rec.get("vec") is not None:
+            if rec.get("text_sha") == text_sha:
+                continue
+            if not rec.get("text_sha") and rec.get("mtime_ns") == e.get("mtime_ns") and rec.get("size") == e.get("size"):
+                continue
+        to_embed.append((key, e))
     return entries, cpath, cache, items, keys, to_embed
 
 
@@ -604,7 +677,7 @@ def _build_vectors(memory_dir: Path, cfg: dict, state_dir: Path) -> int:
     texts = [_doc_text(e, max_chars) for _, e in to_embed]
     vecs = None
     if http_backend_enabled(cfg):
-        vecs = _http_embed(cfg, model_name, texts)
+        vecs = _http_embed(cfg, model_name, texts, state_dir=Path(state_dir))
         if vecs is not None and len(vecs) != len(texts):
             vecs = None
     # A sync rebuild in a hook can reuse the warm daemon; the detached builder
@@ -625,7 +698,12 @@ def _build_vectors(memory_dir: Path, cfg: dict, state_dir: Path) -> int:
     if vecs is None:
         return 0
     for (key, e), vec in zip(to_embed, vecs):
-        items[key] = {"mtime_ns": e.get("mtime_ns"), "size": e.get("size"), "vec": vec}
+        items[key] = {
+            "mtime_ns": e.get("mtime_ns"),
+            "size": e.get("size"),
+            "text_sha": _doc_sha(e, max_chars),
+            "vec": vec,
+        }
     live = set(keys)
     for k in list(items.keys()):
         if k not in live:
@@ -667,16 +745,12 @@ def _spawn_bg(memory_dir: Path, cfg: dict, state_dir: Path) -> bool:
             "recall_semantic_base_url", "recall_semantic_api_key",
             "recall_semantic_http_timeout", "recall_semantic_http_batch",
             "recall_semantic_http_session_header", "recall_semantic_query_prefix")}
-        kwargs = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                      stderr=subprocess.DEVNULL, env=env, close_fds=True)
-        if os.name == "nt":
-            kwargs["creationflags"] = 0x00000008 | 0x00000200 | 0x08000000
-        else:
-            kwargs["start_new_session"] = True
-        subprocess.Popen(
-            [sys.executable, str(Path(__file__).resolve().parent / "embed_bg.py"),
-             str(memory_dir), str(state_dir), json.dumps(keys)],
-            **kwargs,
+        popen_detached(
+            worker_cmd(
+                Path(__file__).resolve().parent / "embed_bg.py",
+                memory_dir, state_dir, json.dumps(keys),
+            ),
+            env=env,
         )
         return True
     except Exception:
@@ -711,73 +785,228 @@ def prewarm_async(memory_dir: Path, cfg: dict, state_dir: Path) -> bool:
     return False
 
 
-def semantic_candidates(query: str, memory_dir: Path, cfg: dict, state_dir: Path,
-                        top_k: int = 5, scores_out: dict | None = None) -> list[dict]:
-    """Return memory entries whose embedding cosine with `query` >= recall_semantic_min_cos.
+def local_fallback_cfg(cfg: dict) -> dict | None:
+    """Config for the local fastembed fallback, or None when disabled/unready.
 
-    If `scores_out` is a dict it is filled with slug -> cosine for every cached
-    note, so callers can gate lexical hits with the same query embedding.
+    The fallback never triggers a model download inside a hook: it is only used
+    when fastembed is importable and the model cache already has content.
     """
-    if not query or not str(query).strip() or not semantic_enabled(cfg):
-        return []
+    backend = str(cfg.get("recall_semantic_fallback_backend") or "").strip().lower()
+    if backend not in ("local", "fastembed"):
+        return None
+    if not (_model_cache_present() and _fastembed_available()):
+        return None
+    fb = dict(cfg)
+    fb["recall_semantic_backend"] = "local"
+    fb["recall_semantic_http_preset"] = ""
+    fb["recall_semantic_base_url"] = ""
+    fb["recall_semantic_api_key"] = ""
+    fb["recall_semantic_model"] = str(cfg.get("recall_semantic_fallback_model") or DEFAULT_MODEL)
+    fb["recall_semantic_min_cos"] = float(cfg.get("recall_semantic_fallback_min_cos", 0.52))
+    fb["recall_semantic_gate_cos"] = float(cfg.get("recall_semantic_fallback_gate_cos", 0.45))
+    fb["recall_semantic_fill_cos"] = float(cfg.get("recall_semantic_fallback_fill_cos") or 0.0)
+    fb["recall_semantic_query_prefix"] = str(cfg.get("recall_semantic_fallback_query_prefix") or "")
+    return fb
+
+
+def _effective_fill_cos(cfg: dict, min_cos: float) -> float:
+    explicit = cfg.get("recall_semantic_fill_cos")
     try:
-        model_name = str(cfg.get("recall_semantic_model") or DEFAULT_MODEL)
-        min_cos = float(cfg.get("recall_semantic_min_cos", 0.50))
-        entries, cpath, cache, items, keys, to_embed = _missing_and_entries(
-            Path(memory_dir), cfg, Path(state_dir), model_name)
-        if not entries:
+        explicit_f = float(explicit) if explicit is not None else 0.0
+    except Exception:
+        explicit_f = 0.0
+    if explicit_f > 0:
+        return explicit_f
+    try:
+        margin = float(cfg.get("recall_semantic_fill_margin", 0.06))
+    except Exception:
+        margin = 0.06
+    return min_cos + margin
+
+
+def _set_semantic_meta(meta: dict | None, backend: str, model: str, cfg: dict) -> None:
+    if meta is None:
+        return
+    try:
+        min_cos = float(cfg.get("recall_semantic_min_cos", 0.52))
+    except Exception:
+        min_cos = 0.52
+    try:
+        gate_cos = float(cfg.get("recall_semantic_gate_cos", 0.45))
+    except Exception:
+        gate_cos = 0.45
+    meta["backend"] = backend
+    meta["model"] = model
+    meta["min_cos"] = min_cos
+    meta["gate_cos"] = gate_cos
+    meta["fill_cos"] = _effective_fill_cos(cfg, min_cos)
+
+
+def _semantic_candidates_core(query: str, memory_dir: Path, cfg: dict, state_dir: Path,
+                              top_k: int, scores_out: dict | None) -> list[dict] | None:
+    """Score cached note vectors for one backend call.
+
+    Returns None when the HTTP backend failed (caller may try a fallback),
+    otherwise the ranked candidate list (possibly empty).
+    """
+    try:
+        from recall_text import clean_query_text
+        clean_query = clean_query_text(str(query)[:2000]).strip()
+    except Exception:
+        clean_query = str(query)[:2000].strip()
+    if not clean_query:
+        return []
+    model_name = str(cfg.get("recall_semantic_model") or DEFAULT_MODEL)
+    min_cos = float(cfg.get("recall_semantic_min_cos", 0.50))
+    entries, cpath, cache, items, keys, to_embed = _missing_and_entries(
+        Path(memory_dir), cfg, Path(state_dir), model_name)
+    if not entries:
+        return []
+    is_http = http_backend_enabled(cfg)
+    if to_embed:
+        sync_max = int(cfg.get("recall_semantic_sync_max_embed", 25))
+        if len(to_embed) > sync_max and os.environ.get("LIVING_MEMORY_BG") != "1":
+            # Big cold/invalidated cache: build in the background, lexical-only for now
+            # (HTTP and local alike; the prompt hook must never block on hundreds of
+            # embeddings).
+            _spawn_bg(Path(memory_dir), cfg, Path(state_dir))
             return []
-        if to_embed:
-            sync_max = int(cfg.get("recall_semantic_sync_max_embed", 25))
-            if len(to_embed) > sync_max and os.environ.get("LIVING_MEMORY_BG") != "1" and not http_backend_enabled(cfg):
-                # Big cold/invalidated cache: build in the background, lexical-only for now.
-                _spawn_bg(Path(memory_dir), cfg, Path(state_dir))
-                return []
-            _build_vectors(Path(memory_dir), cfg, Path(state_dir))
-            cache = _load_cache(cpath, model_name)
-            items = cache["items"]
-        qtext = query_input(str(query)[:2000], cfg, model_name)
-        qvec = None
-        if http_backend_enabled(cfg):
-            vecs = _http_embed(cfg, model_name, [qtext])
+        _build_vectors(Path(memory_dir), cfg, Path(state_dir))
+        cache = _load_cache(cpath, model_name)
+        items = cache["items"]
+    qtext = query_input(clean_query, cfg, model_name)
+    qvec = None
+    if is_http:
+        vecs = _http_embed(cfg, model_name, [qtext], state_dir=Path(state_dir))
+        if not vecs:
+            return None
+        qvec = vecs[0]
+    else:
+        if daemon_enabled(cfg):
+            vecs = daemon_embed([qtext], cfg, Path(state_dir))
             if vecs:
                 qvec = vecs[0]
             else:
+                # Start the daemon detached for the next prompts; this call falls
+                # back to direct in-process embedding.
+                ensure_daemon(cfg, Path(state_dir))
+        if qvec is None:
+            model = _load_model(cfg)
+            if model is None:
                 return []
-        if qvec is None and not http_backend_enabled(cfg):
+            qvec = _embed(model, [qtext])[0]
             if daemon_enabled(cfg):
-                vecs = daemon_embed([qtext], cfg, Path(state_dir))
-                if vecs:
-                    qvec = vecs[0]
-                else:
-                    # Start the daemon detached for the next prompts; this call falls
-                    # back to direct in-process embedding.
-                    ensure_daemon(cfg, Path(state_dir))
-            if qvec is None:
-                model = _load_model(cfg)
-                if model is None:
-                    return []
-                qvec = _embed(model, [qtext])[0]
-                if daemon_enabled(cfg):
-                    ensure_daemon(cfg, Path(state_dir))
-        scored: list[tuple[float, dict]] = []
-        seen_slugs: set[str] = set()
-        for key, e in zip(keys, entries):
-            if e["slug"] in seen_slugs:
-                continue
-            rec = items.get(key)
-            if not rec or rec.get("vec") is None:
-                continue
-            vec = rec["vec"]
-            if len(vec) != len(qvec):
-                continue
-            cos = _cosine(vec, qvec)
-            if scores_out is not None:
-                scores_out[e["slug"]] = cos
-            if cos >= min_cos:
-                seen_slugs.add(e["slug"])
-                scored.append((cos, e))
-        scored.sort(key=lambda x: (-x[0], x[1]["slug"]))
-        return [_entry_to_recall(e, cos) for cos, e in scored[:max(1, int(top_k))]]
-    except Exception:
+                ensure_daemon(cfg, Path(state_dir))
+    scored: list[tuple[float, dict]] = []
+    seen_slugs: set[str] = set()
+    for key, e in zip(keys, entries):
+        if e["slug"] in seen_slugs:
+            continue
+        rec = items.get(key)
+        if not rec or rec.get("vec") is None:
+            continue
+        vec = rec["vec"]
+        if len(vec) != len(qvec):
+            continue
+        cos = _cosine(vec, qvec)
+        if scores_out is not None:
+            scores_out[e["slug"]] = cos
+        if cos >= min_cos:
+            seen_slugs.add(e["slug"])
+            scored.append((cos, e))
+    scored.sort(key=lambda x: (-x[0], x[1]["slug"]))
+    return [_entry_to_recall(e, cos) for cos, e in scored[:max(1, int(top_k))]]
+
+
+def semantic_candidates(query: str, memory_dir: Path, cfg: dict, state_dir: Path,
+                        top_k: int = 5, scores_out: dict | None = None,
+                        meta: dict | None = None) -> list[dict]:
+    """Return memory entries whose embedding cosine with `query` >= recall_semantic_min_cos.
+
+    If `scores_out` is a dict it is filled with slug -> cosine for every cached
+    note, so callers can gate lexical hits with the same query embedding. If
+    `meta` is a dict it receives `backend` ("http" | "local" | "local-fallback"),
+    `model` and the effective cosine thresholds (`min_cos`, `gate_cos`,
+    `fill_cos`) for that backend/model (the local fallback uses its own scale).
+
+    When the HTTP backend fails (or is cooling down after a recent failure) and
+    `recall_semantic_fallback_backend: local` is configured, the call falls back
+    to local fastembed vectors/cache; any failure still returns [].
+    """
+    if not query or not str(query).strip() or not semantic_enabled(cfg):
         return []
+    is_http = http_backend_enabled(cfg)
+    if meta is not None:
+        _set_semantic_meta(meta, "http" if is_http else "local",
+                           str(cfg.get("recall_semantic_model") or DEFAULT_MODEL), cfg)
+    try:
+        res = _semantic_candidates_core(query, memory_dir, cfg, state_dir, top_k, scores_out)
+    except Exception:
+        res = None if is_http else []
+    if res is not None:
+        return res
+    fb = local_fallback_cfg(cfg)
+    if fb is None:
+        return []
+    try:
+        res2 = _semantic_candidates_core(query, memory_dir, fb, state_dir, top_k, scores_out)
+    except Exception:
+        res2 = []
+    _set_semantic_meta(meta, "local-fallback", str(fb.get("recall_semantic_model") or DEFAULT_MODEL), fb)
+    return res2 or []
+
+
+def hybrid_select_memories(memories: list[dict], cands: list[dict], scores: dict,
+                           cfg: dict, meta: dict | None = None, limit: int | None = None) -> list[dict]:
+    """Combine BM25 lexical hits with semantic candidates.
+
+    - Lexical order is authoritative for exact/identifier matches: semantic
+      candidates never displace surviving lexical hits.
+    - Lexical hits whose cached vector is semantically far (cos < gate_cos) are
+      dropped; notes without a cached vector stay.
+    - Free slots are filled from semantic candidates (sorted by cosine), capped
+      by `recall_semantic_max_add`.  When lexical already supplied a hit, a
+      semantic fill must reach the stricter `fill_cos`; with no lexical anchor
+      `min_cos` is enough.
+    """
+    limit = int(limit if limit is not None else cfg.get("recall_limit", 2))
+    max_add = max(0, int(cfg.get("recall_semantic_max_add", 2)))
+    if limit <= 0:
+        return []
+    if max_add <= 0:
+        return list(memories)[:limit]
+    meta = meta or {}
+    gate_cos = float(meta.get("gate_cos", cfg.get("recall_semantic_gate_cos", 0.45)))
+    min_cos = float(meta.get("min_cos", cfg.get("recall_semantic_min_cos", 0.52)))
+    fill_cos = float(meta.get("fill_cos", _effective_fill_cos(cfg, min_cos)))
+    out: list[dict] = []
+    seen: set[str] = set()
+    for m in memories:
+        slug = str(m.get("slug") or "")
+        if not slug or slug in seen:
+            continue
+        if scores and gate_cos > 0 and slug in scores and float(scores[slug]) < gate_cos:
+            continue
+        out.append(m)
+        seen.add(slug)
+        if len(out) >= limit:
+            break
+    had_lexical = bool(out)
+    threshold = fill_cos if had_lexical else min_cos
+    added = 0
+    for c in cands or []:
+        if len(out) >= limit or added >= max_add:
+            break
+        slug = str(c.get("slug") or "")
+        if not slug or slug in seen:
+            continue
+        try:
+            cos = float(c.get("_cos")) if c.get("_cos") is not None else float((scores or {}).get(slug, 0.0))
+        except Exception:
+            cos = 0.0
+        if cos < threshold:
+            continue
+        out.append(c)
+        seen.add(slug)
+        added += 1
+    return out[:limit]

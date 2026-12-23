@@ -70,7 +70,18 @@ DEFAULT_CONFIG = {
     "recall_semantic_http_session_header": False,
     "recall_semantic_min_cos": 0.52,
     "recall_semantic_gate_cos": 0.45,
-    "recall_semantic_max_add": 1,
+    # When lexical already has a surviving hit, only higher-confidence semantic
+    # candidates may fill remaining slots. 0 means min_cos + fill_margin.
+    "recall_semantic_fill_cos": 0.0,
+    "recall_semantic_fill_margin": 0.06,
+    # HTTP -> local fallback (e.g. remote embeddings unreachable/rate-limited).
+    "recall_semantic_fallback_backend": "",  # "" | local (fastembed + daemon)
+    "recall_semantic_fallback_model": "Qwen/Qwen3-Embedding-0.6B-Q",
+    "recall_semantic_fallback_min_cos": 0.52,
+    "recall_semantic_fallback_gate_cos": 0.45,
+    "recall_semantic_fallback_fill_cos": 0.0,
+    "recall_semantic_http_fail_cooldown_seconds": 300.0,
+    "recall_semantic_max_add": 2,
     "recall_semantic_doc_chars": 900,
     "recall_semantic_sync_max_embed": 25,
     "recall_semantic_daemon": True,
@@ -109,7 +120,7 @@ RECALL_INJECTIONS_FILENAME = "recall-injections.jsonl"
 EVENTS_FILENAME = "events.jsonl"
 RECALL_TRIGGERS_FILENAME = "recall-triggers-v1.json"
 RECALL_STATE_PREFIX = "recall-state-"
-RECALL_INDEX_VERSION = "bm25f-v7"
+RECALL_INDEX_VERSION = "bm25f-v8"
 RECALL_OUTCOMES = {"used", "ignored", "misleading"}
 RECALL_MARGINAL_VALUES = {"essential", "helpful", "redundant", "harmful"}
 

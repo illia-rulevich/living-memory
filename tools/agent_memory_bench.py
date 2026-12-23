@@ -149,6 +149,22 @@ class PluginAdapter:
     def recall_prompt(self, query: str) -> list[str]:
         entries = mc.search_memory(query, self.memory_dir, limit=self._limit + (4 if self.semantic else 0),
                                    cfg=self.cfg, state_dir=self.state_dir)
+        entries = entries[:self._limit]
+        if self.semantic:
+            try:
+                import semantic_recall as sr
+                max_add = max(0, int(self.cfg.get("recall_semantic_max_add", 2)))
+                if max_add > 0:
+                    scores: dict = {}
+                    meta: dict = {}
+                    cands = sr.semantic_candidates(query, self.memory_dir, self.cfg, self.state_dir,
+                                                   top_k=max(5, self._limit + 3),
+                                                   scores_out=scores, meta=meta)
+                    entries = sr.hybrid_select_memories(
+                        entries, cands, scores, self.cfg, meta=meta, limit=self._limit,
+                    )
+            except Exception:
+                pass
         out: list[str] = []
         seen: set[str] = set()
         for e in entries[:self._limit]:
@@ -156,22 +172,6 @@ class PluginAdapter:
             if slug and slug not in seen:
                 out.append(slug)
                 seen.add(slug)
-        if self.semantic:
-            try:
-                import semantic_recall as sr
-                max_add = max(0, int(self.cfg.get("recall_semantic_max_add", 1)))
-                if max_add > 0:
-                    scores: dict = {}
-                    cands = sr.semantic_candidates(query, self.memory_dir, self.cfg, self.state_dir,
-                                                  top_k=5, scores_out=scores)
-                    top = next((str(c.get("slug") or "") for c in cands if c.get("slug")), "")
-                    if top and top not in seen:
-                        out = ([top] + out[:max(0, self._limit - 1)])[:self._limit]
-                    gate_cos = float(self.cfg.get("recall_semantic_gate_cos", 0.45))
-                    if scores and gate_cos > 0:
-                        out = [x for x in out if scores.get(x, 0.0) >= gate_cos]
-            except Exception:
-                pass
         return out
 
     def recall_action(self, case: dict) -> list[str]:

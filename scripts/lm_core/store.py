@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .config import *
+from .proc import hidden_kwargs
 
 # --------------------------------------------------------------------------
 # config / context
@@ -374,11 +375,139 @@ def contains_secret(text: str) -> bool:
     return any(p.search(text) for p in SECRET_PATTERNS)
 
 
+MAX_MEMORY_TRIGGERS = 12
+
+
+def clean_memory_triggers(triggers) -> list[str]:
+    """Sanitize optional `triggers:` aliases (precise cross-language search keys)."""
+    if isinstance(triggers, str):
+        triggers = [triggers]
+    if not isinstance(triggers, (list, tuple)):
+        return []
+    try:
+        from recall_text import STOPWORDS as _stopwords
+    except Exception:
+        _stopwords = set()
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in triggers:
+        if not isinstance(raw, str):
+            continue
+        val = " ".join(raw.split()).strip()
+        if not (2 <= len(val) <= 48) or len(val.split()) > 4:
+            continue
+        low = val.lower()
+        if low in _stopwords or low in seen or contains_secret(val):
+            continue
+        seen.add(low)
+        out.append(val)
+        if len(out) >= MAX_MEMORY_TRIGGERS:
+            break
+    return out
+
+
+_clean_memory_triggers = clean_memory_triggers
+
+
+def update_memory_triggers(path: Path, triggers, overwrite: bool = False,
+                           merge: bool = False) -> bool:
+    """Write sanitized `triggers:` into an existing note's frontmatter.
+
+    By default an existing non-empty triggers field is kept (returns False).
+    With merge=True new unique triggers are appended to existing ones; with
+    overwrite=True the field is replaced. Preserves the rest of the frontmatter
+    and body; atomic replace.
+    """
+    cleaned = clean_memory_triggers(triggers)
+    if not cleaned:
+        return False
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError:
+        return False
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return False
+    end = None
+    for i in range(1, len(lines)):
+        if lines[i].strip() == "---":
+            end = i
+            break
+    if end is None:
+        return False
+    fm, _body = parse_frontmatter(text)
+    raw_existing = fm.get("triggers") if fm.get("triggers") else []
+    if isinstance(raw_existing, str):
+        raw_existing = [raw_existing]
+    # Preserve legacy triggers verbatim (older notes may have >4-word aliases
+    # that the stricter new-trigger sanitizer would drop); only dedupe/cap.
+    existing: list[str] = []
+    seen_existing: set[str] = set()
+    for raw in raw_existing:
+        if not isinstance(raw, str):
+            continue
+        val = " ".join(raw.split()).strip()
+        if not val or val.lower() in seen_existing:
+            continue
+        seen_existing.add(val.lower())
+        existing.append(val)
+        if len(existing) >= MAX_MEMORY_TRIGGERS:
+            break
+    if existing:
+        if overwrite:
+            final_triggers = cleaned
+        elif merge:
+            merged = list(existing)
+            seen = {x.lower() for x in merged}
+            for t in cleaned:
+                if t.lower() not in seen and len(merged) < MAX_MEMORY_TRIGGERS:
+                    merged.append(t)
+                    seen.add(t.lower())
+            final_triggers = merged
+            if final_triggers == existing:
+                return False
+        else:
+            return False
+    else:
+        final_triggers = cleaned
+    # Drop any existing triggers line/block from the frontmatter.
+    kept: list[str] = []
+    i = 1
+    insert_at = 1
+    while i < end:
+        line = lines[i]
+        if re.match(r"^triggers:\s*", line):
+            i += 1
+            while i < end and (lines[i].startswith((" ", "\t")) or lines[i].strip().startswith("-")):
+                i += 1
+            continue
+        kept.append(line)
+        if re.match(r"^(description|name):", line):
+            insert_at = len(kept)
+        i += 1
+    triggers_line = f"triggers: {json.dumps(final_triggers, ensure_ascii=False)}"
+    new_lines = ["---"] + kept[:insert_at] + [triggers_line] + kept[insert_at:] + lines[end:]
+    tmp = Path(path).with_name(f".{Path(path).name}.{os.getpid()}.{time.time_ns()}.tmp")
+    try:
+        tmp.write_text("\n".join(new_lines) + ("\n" if text.endswith("\n") else ""),
+                       encoding="utf-8", newline="\n")
+        os.replace(tmp, Path(path))
+        return True
+    except OSError:
+        return False
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def write_memory(memory_dir: Path, slug: str, mtype: str, description: str,
                  body: str, title: str | None = None,
                  max_body_chars: int | None = 6000,
                  skip_secret_check: bool = False,
-                 add_to_index: bool = True) -> Path | None:
+                 add_to_index: bool = True,
+                 triggers: list[str] | None = None) -> Path | None:
     slug = re.sub(r"[^a-z0-9-]+", "-", slug.lower().replace("_", "-").replace(" ", "-")).strip("-")
     slug = re.sub(r"-{2,}", "-", slug)[:64]
     if len(slug) < 3:
@@ -391,17 +520,22 @@ def write_memory(memory_dir: Path, slug: str, mtype: str, description: str,
         return None
     if max_body_chars and len(body) > max_body_chars:
         body = body[:max_body_chars].rstrip() + "\n..."
-    if not skip_secret_check and contains_secret("\n".join([slug, description, body])):
+    cleaned_triggers = clean_memory_triggers(triggers)
+    if not skip_secret_check and contains_secret("\n".join([slug, description, body] + cleaned_triggers)):
         return None
     memory_dir.mkdir(parents=True, exist_ok=True)
     path = memory_dir / f"{slug}.md"
     if path.exists():
         return None
+    triggers_line = ""
+    if cleaned_triggers:
+        triggers_line = f"triggers: {json.dumps(cleaned_triggers, ensure_ascii=False)}\n"
     content = (
         "---\n"
         f"name: {slug}\n"
         f"description: {yaml_scalar(description)}\n"
-        "metadata:\n"
+        + triggers_line
+        + "metadata:\n"
         f"  type: {mtype}\n"
         "---\n\n"
         f"{body.rstrip()}\n"
@@ -504,15 +638,18 @@ def git_commit(memory_dir: Path, message: str) -> bool:
     git = shutil.which("git")
     if not git or not memory_dir.exists():
         return False
+    # CREATE_NO_WINDOW: git is a console app; spawned from a detached worker
+    # without this flag it pops a console window for every single command.
+    hide = hidden_kwargs()
     try:
         if not (memory_dir / ".git").exists():
-            init = subprocess.run([git, "-C", str(memory_dir), "init", "-q"], capture_output=True, timeout=10)
+            init = subprocess.run([git, "-C", str(memory_dir), "init", "-q"], capture_output=True, timeout=10, **hide)
             if init.returncode != 0:
                 return False
-        add = subprocess.run([git, "-C", str(memory_dir), "add", "-A"], capture_output=True, timeout=10)
+        add = subprocess.run([git, "-C", str(memory_dir), "add", "-A"], capture_output=True, timeout=10, **hide)
         if add.returncode != 0:
             return False
-        diff = subprocess.run([git, "-C", str(memory_dir), "diff", "--cached", "--quiet"], capture_output=True, timeout=10)
+        diff = subprocess.run([git, "-C", str(memory_dir), "diff", "--cached", "--quiet"], capture_output=True, timeout=10, **hide)
         if diff.returncode == 0:
             return False
         if diff.returncode != 1:
@@ -520,7 +657,7 @@ def git_commit(memory_dir: Path, message: str) -> bool:
         commit = subprocess.run(
             [git, "-C", str(memory_dir), "-c", "user.name=living-memory",
              "-c", "user.email=living-memory@local", "commit", "-q", "-m", message],
-            capture_output=True, timeout=15,
+            capture_output=True, timeout=15, **hide,
         )
         return commit.returncode == 0
     except Exception:

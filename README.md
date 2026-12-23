@@ -59,11 +59,17 @@ Recall IDF/score thresholds scale with corpus size (`recall_threshold_scale`, de
 defaults calibrated on ~80 notes behave consistently on smaller and larger memories.
 Optional semantic recall (`recall_semantic_mode: auto`, `recall_semantic_min_cos: 0.52`) activates when
 `pip install fastembed` is available in the Python that runs the hooks: a multilingual embedding model
-(default `Qwen/Qwen3-Embedding-0.6B-Q`, query instruction prefix applied automatically) adds/reorders
-a paraphrase/cross-lingual match when its cosine is above `recall_semantic_min_cos` (0.52) and gates
-out lexical hits with cosine below `recall_semantic_gate_cos` (0.45); otherwise the plugin stays
+(default `Qwen/Qwen3-Embedding-0.6B-Q`, query instruction prefix applied automatically) is combined
+with lexical BM25F hits. Lexical hits keep their order (exact/identifier matches stay first) but are
+gated out when their cosine is below `recall_semantic_gate_cos` (0.45); free slots are filled from
+semantic candidates (at most `recall_semantic_max_add`, default 2). When lexical already supplied a
+hit, a semantic fill must reach `recall_semantic_fill_cos` (default `min_cos + recall_semantic_fill_margin`
+= 0.58; explicit `recall_semantic_fill_cos` overrides); with no lexical hit `min_cos` is enough.
+Queries are cleaned of IDE attachment paths/command wrappers before embedding. Notes without a
+cached vector cannot be gated and keep their slot; otherwise the plugin stays
 lexical and stdlib-only. The model is cached in `~/.claude/living-memory/models`
-(`LIVING_MEMORY_MODEL_DIR`), note vectors in the project state dir (incremental, built in the
+(`LIVING_MEMORY_MODEL_DIR`), note vectors in the project state dir (incremental, keyed by
+description+body content hash so frontmatter/triggers edits do not force re-embedding; built in the
 background on cold start; a 2000-note cold build takes minutes and the model is ~1.1 GB). To avoid reloading the model in every fresh hook process, queries use a
 local long-lived daemon (`embed_daemon.py`, 127.0.0.1, shared machine-wide in
 `~/.claude/living-memory/daemon` — one loaded model serves every project, override with
@@ -71,6 +77,13 @@ local long-lived daemon (`embed_daemon.py`, 127.0.0.1, shared machine-wide in
 started at SessionStart or lazily on the first semantic prompt, and a hook falls back to direct
 in-process embedding if the daemon is unavailable. Set `recall_semantic_daemon: false` or
 `LIVING_MEMORY_EMBED_DAEMON=0` to disable it.
+An HTTP backend (`recall_semantic_backend: http`, e.g. the `opencode-go` preset) embeds through an
+OpenAI-compatible `/embeddings` endpoint; a failed call records a cooldown marker
+(`recall_semantic_http_fail_cooldown_seconds`, default 300 s) so later prompts skip the dead
+endpoint. With `recall_semantic_fallback_backend: local` (and fastembed + a populated model cache)
+recall falls back to local vectors and its own cosine thresholds
+(`recall_semantic_fallback_min_cos` 0.52 / `recall_semantic_fallback_gate_cos` 0.45 /
+`recall_semantic_fallback_fill_cos` 0 = min_cos + margin) instead of dropping to lexical-only.
 
 ## Code layout
 
@@ -94,6 +107,7 @@ python3 -m pytest                      # unit + hook integration + simulated e2e
 LIVING_MEMORY_LIVE_E2E=1 python3 -m pytest tests/test_live_e2e.py -v   # real Claude Code + plugin
 python3 tools/memory_recall_eval.py --memory-dir <dir> --queries <jsonl>  # offline recall quality
 python3 tools/recall_retro.py --memory-dir <dir> [--transcripts <files/dirs/globs>]  # missed-recall audit over past sessions
+python3 tools/backfill_triggers.py --memory-dir <dir> [--apply] [--missing-only] [--workers N]  # bilingual RU/EN triggers for existing notes (dry-run by default)
 python3 tools/agent_e2e_eval.py [--only name1,name2] [--repeat N]      # LLM-in-the-loop behavioural e2e (real claude runs, costs tokens)
 python3 tools/agent_memory_bench.py [--json] [--write-baseline]        # public regression benchmark (benchmarks/agent-memory/)
 ```

@@ -85,8 +85,8 @@ reports >200 lines, `/dream` rebuilds it with `memory_core.py reindex` (usage-ra
 / `ref-*` pinned first; overflow moves to the dotfile `.index-full.md` that is not loaded into context).
 
 - **`description` is the retrieval key, not a title.** BM25F weighs name/slug 3×, description 2.5×,
-  body 1×. Include the terms a user would actually write (Russian *and* English names, synonyms,
-  error codes, file names).
+  triggers 2.5× (separate field), body 1×. Include the terms a user would actually write (Russian
+  *and* English names, synonyms, error codes, file names).
   Bad: `"Важные заметки по проекту"`.
   Good: `"LoRA rank collapse: rank-1 truncation reproduces the failure; direction and norm matter, not rank"`.
 - **Precision first: avoid generic retrieval keys.** `description`/`triggers` are matched against every
@@ -105,9 +105,13 @@ reports >200 lines, `/dream` rebuilds it with `memory_core.py reindex` (usage-ra
   and 2–3 routine prompts that must NOT; remove generic words until only true queries hit. For
   existing notes, read the logged `evidence`/`suggestion` for repeatedly `redundant` recalls in
   `recall_feedback_report.py` (no need to rerun the judge) and re-check those noisy prompts.
-- **`triggers: [word, word]`** — precise extra search keywords/aliases (e.g. Russian terms for an
-  English note, product or symbol names) appended to the description at index time. The cheapest fix
-  for a recall miss; never add a generic word or verb as a trigger.
+- **`triggers: [word, word]`** — up to 12 precise extra search keywords/aliases; indexed as their own
+  BM25F field (does not dilute the description). Make them bilingual when translatable: exact Russian
+  and English translations/synonyms for the note's key concepts (e.g. Russian user wording plus English
+  technical wording), product or symbol names. The cheapest fix for a recall miss; never add a generic
+  word or verb as a trigger, and don't repeat description/body wording. `tools/backfill_triggers.py`
+  retrofits bilingual triggers onto existing notes (dry-run by default; `--apply` writes, `--missing-only`
+  restricts to notes with no triggers).
 - **`paths: [src/orders/OrderService.cs, src/billing/**]`** — narrow project-relative globs; action
   recall fires when the agent reads/edits a matching non-doc file. Validate with
   `python3 scripts/memory_core.py triggers` (reports `STALE`/`DIRS` globs).
@@ -162,20 +166,28 @@ reports >200 lines, `/dream` rebuilds it with `memory_core.py reindex` (usage-ra
   full/long identifier. With `recall_threshold_scale` (default true) the absolute IDF/score thresholds
   scale by `idf_max(N) / ref` (memory ref 4.0 ≈ 81 notes, skills 2.4 ≈ 16 skills), keeping selectivity
   stable as the corpus grows or shrinks; set false to use raw values. Optional semantic layer
-  (`recall_semantic_mode: auto`, needs the optional `fastembed` package): when BM25 returned fewer
-  than `recall_limit` notes, adds at most `recall_semantic_max_add` (1) memory whose multilingual
-  embedding cosine with the prompt is >= `recall_semantic_min_cos` (0.52) – catches paraphrases and
-  Russian query <-> English note matches; the default model is Qwen3-Embedding-0.6B-Q with its query
-  instruction prefix applied automatically, and a confident semantic top-1 outranks the lexical list
-  (replacing the weakest lexical slot), while any returned note below `recall_semantic_gate_cos`
-  (0.45) is dropped; vectors are cached in the state dir and refreshed
+  (`recall_semantic_mode: auto`, needs the optional `fastembed` package or an HTTP endpoint) is a
+  hybrid with BM25F: lexical hits keep their order (exact/identifier matches stay first; rare
+  body-noise hits are gated out when cosine < `recall_semantic_gate_cos`, default 0.45), and free
+  slots are filled with semantic candidates up to `recall_semantic_max_add` (default 2) whose
+  multilingual embedding cosine is >= `recall_semantic_min_cos` (0.52) — or, when a lexical anchor
+  already exists, >= the stricter `recall_semantic_fill_cos` (default `min_cos +
+  recall_semantic_fill_margin` = +0.06). This catches paraphrases and Russian query <-> English note
+  matches without displacing exact lexical hits; queries are cleaned of IDE attachment paths/command
+  wrappers before embedding. The default model is Qwen3-Embedding-0.6B-Q with its query
+  instruction prefix applied automatically; notes without a cached vector are not gated. Vectors are cached in the state dir (keyed by description+body hash, so metadata edits do not re-embed) and refreshed
   incrementally (big cold rebuilds happen in a detached background process). Queries are embedded by
   a local long-lived daemon (`embed_daemon.py`, shared machine-wide in
   `~/.claude/living-memory/daemon` so all projects reuse one loaded model; override with
   `LIVING_MEMORY_DAEMON_DIR`, idle exit after `recall_semantic_daemon_idle_seconds`, default
   3600 s) started at SessionStart or lazily; if it is
-  down/unavailable, the hook embeds directly in-process. Disable with `recall_semantic_daemon: false`
-  or `LIVING_MEMORY_EMBED_DAEMON=0`. Tested gain on the
+  down/unavailable, the hook embeds directly in-process. HTTP backend failures short-circuit for
+  `recall_semantic_http_fail_cooldown_seconds` (default 300 s) and, when
+  `recall_semantic_fallback_backend: local` plus a populated model cache exist, recall falls back
+  to local vectors with `recall_semantic_fallback_min_cos` / `recall_semantic_fallback_gate_cos` /
+  `recall_semantic_fallback_fill_cos` (0.52 / 0.45 / 0 = min+margin) and uses that backend's gate
+  threshold for lexical hits. Disable with
+  `recall_semantic_daemon: false` or `LIVING_MEMORY_EMBED_DAEMON=0`. Tested gain on the
   OmO judged benchmark: helpful hit@1 .31 -> .52, direct .24 -> .37, injection precision .87 -> .82.
   Applies `recall_max_chars`, deduplicates shown entries within `recall_dedup_turns`, logs hits and
   zero-hit prompts to `recall-feedback.jsonl` (semantic-layer hits are tagged `semantic: true` with
@@ -214,7 +226,9 @@ reports >200 lines, `/dream` rebuilds it with `memory_core.py reindex` (usage-ra
   extraction still covers the session.
 - `SessionEnd`: runs a detached cheap model (`extract_model`, default `haiku`) over the full transcript
   to add durable facts and skill candidates with the same strict admission gate (default at most
-  `extract_max_memories: 2`, most sessions return none), and judges usefulness of recalled entries
+  `extract_max_memories: 2`, most sessions return none); new notes may carry up to 8 requested
+  (12 stored max) sanitized frontmatter `triggers:` aliases (the extractor is asked for precise
+  bilingual Russian/English aliases, never generic words). It also judges usefulness of recalled entries
   (`used|ignored|misleading` + counterfactual `marginal: essential|helpful|redundant|harmful` +
   `knowable_without_recall` + evidence + suggestion) into `recall-feedback.jsonl`, matching transcript
   attachments to `recall-injections.jsonl` by rendered-text hash (legacy transcripts without a journal

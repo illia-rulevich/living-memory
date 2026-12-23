@@ -139,6 +139,63 @@ def test_write_memory_truncates_long_body(env):
     assert len(body) <= 54 and body.endswith("...")
 
 
+def test_write_memory_triggers_are_saved_and_sanitized(env):
+    p = mc.write_memory(
+        env.memory_dir, "train-command", "project", "Training command", "Run train.py.",
+        triggers=["чековойнт", "чекпоинт", "checkpoint", "чекпоинт", "в", "x y z a b", "ok", "a", 7,
+                  "token: ghp_" + "a" * 30],
+    )
+    assert p is not None
+    text = p.read_text(encoding="utf-8")
+    assert 'triggers: ["чековойнт", "чекпоинт", "checkpoint", "ok"]' in text
+    entry = mc.read_memory_entries(env.memory_dir)[0]
+    assert entry["triggers"] == ["чековойнт", "чекпоинт", "checkpoint", "ok"]
+    # no triggers -> no triggers line
+    p2 = mc.write_memory(env.memory_dir, "plain-note", "project", "Plain", "Body.")
+    assert "triggers:" not in p2.read_text(encoding="utf-8")
+
+
+def test_update_memory_triggers_merge_preserves_legacy_long_triggers(env):
+    p = env.add_memory("legacy-note", "desc", "body",
+                       extra_fm='triggers: ["middleware один раз на pipeline", "старый алиас", "old alias"]\n')
+    assert mc.update_memory_triggers(p, ["новый алиас", "new alias"], merge=True)
+    entry = mc.read_memory_entries(env.memory_dir)[0]
+    assert entry["triggers"] == [
+        "middleware один раз на pipeline", "старый алиас", "old alias",
+        "новый алиас", "new alias",
+    ]
+
+
+def test_update_memory_triggers_inserts_replaces_and_preserves_body(env):
+    p = env.add_memory("existing-note", "Description line", "Body line with `code`.")
+    assert mc.update_memory_triggers(p, ["алиас", "alias"]) is True
+    text = p.read_text(encoding="utf-8")
+    assert 'triggers: ["алиас", "alias"]' in text
+    assert "Body line with `code`." in text
+    assert mc.read_memory_entries(env.memory_dir)[0]["triggers"] == ["алиас", "alias"]
+    # existing triggers are kept unless overwrite=True
+    assert mc.update_memory_triggers(p, ["other"]) is False
+    assert mc.read_memory_entries(env.memory_dir)[0]["triggers"] == ["алиас", "alias"]
+    assert mc.update_memory_triggers(p, ["other"], overwrite=True) is True
+    text2 = p.read_text(encoding="utf-8")
+    assert text2.count("triggers:") == 1
+    assert mc.read_memory_entries(env.memory_dir)[0]["triggers"] == ["other"]
+
+
+def test_triggers_field_recalls_without_touching_description(env):
+    p = env.add_memory("cost-note", "Описание про расходы", "Тело заметки про расходы.")
+    assert mc.update_memory_triggers(p, ["cloud billing forecast"]) is True
+    cfg = rank_cfg(recall_threshold_scale=False, recall_min_score=0.3,
+                   recall_head_idf_min=0.1, recall_head_frac_min=0.1)
+    res = mc.rank_memory_entries("cloud billing forecast", env.memory_dir, cfg=cfg,
+                                 limit=3, state_dir=env.memory_dir)
+    assert [m["slug"] for m in res] == ["cost-note"]
+    # description still matches directly too (triggers are a separate BM25 field)
+    res2 = mc.rank_memory_entries("описание расходы", env.memory_dir, cfg=cfg,
+                                  limit=3, state_dir=env.memory_dir)
+    assert [m["slug"] for m in res2] == ["cost-note"]
+
+
 def test_git_commit_initializes_repo_and_is_noop_when_clean(env):
     env.add_memory("first-note", "d", "b")
     assert mc.git_commit(env.memory_dir, "memory: first") is True

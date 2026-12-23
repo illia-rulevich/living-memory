@@ -26,8 +26,8 @@ from .store import _default_state_dir_for_memory
 WORD_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_\-./]*|[А-Яа-яЁё]{3,}")
 
 BM25_K1 = 1.5
-BM25_FIELD_B = {"title": 0.4, "desc": 0.4, "body": 0.4}
-BM25_FIELD_W = {"title": 3.0, "desc": 2.5, "body": 1.0}
+BM25_FIELD_B = {"title": 0.4, "desc": 0.4, "triggers": 0.4, "body": 0.4}
+BM25_FIELD_W = {"title": 3.0, "desc": 2.5, "triggers": 2.5, "body": 1.0}
 RECALL_INDEX_MEM_FILENAME = "recall-index-mem-v2.json"
 RECALL_INDEX_SKILLS_FILENAME = "recall-index-skills-v2.json"
 
@@ -137,7 +137,7 @@ def _build_bm25_index(specs: list[dict]) -> dict:
     n = len(items)
     df = {t: len(ids) for t, ids in postings.items()}
     avg = {}
-    for fname in ("title", "desc", "body"):
+    for fname in set(total_lens) | {"title", "desc", "body"}:
         avg[fname] = (total_lens.get(fname, 0) / n) if n else 1.0
         if avg[fname] <= 0:
             avg[fname] = 1.0
@@ -196,9 +196,17 @@ def _build_memory_index(memory_dir: Path) -> dict:
         if e["type"] == "feedback" or not auto:
             continue
         desc_text = strip_provenance(e.get("description", ""))
-        extra = " ".join(list(e.get("paths") or []) + list(e.get("triggers") or []))
+        extra = " ".join(list(e.get("paths") or []))
         if extra:
             desc_text = desc_text + " " + extra
+        trig_text = " ".join(list(e.get("triggers") or []))
+        fields = {
+            "title": _memory_title_text(e),
+            "desc": desc_text,
+            "body": strip_provenance(e.get("body", "")),
+        }
+        if trig_text:
+            fields["triggers"] = trig_text
         specs.append({
             "meta": {
                 "slug": e["slug"],
@@ -215,11 +223,7 @@ def _build_memory_index(memory_dir: Path) -> dict:
                 "failure_codes": list(e.get("failure_codes") or []),
                 "failure_triggers": list(e.get("failure_triggers") or []),
             },
-            "fields": {
-                "title": _memory_title_text(e),
-                "desc": desc_text,
-                "body": strip_provenance(e.get("body", "")),
-            },
+            "fields": fields,
         })
     idx = _build_bm25_index(specs)
     idx["triggers"] = triggers
@@ -232,9 +236,16 @@ def _build_skills_index(project_root: Path) -> dict:
         if s.get("auto_recall") is False:
             continue
         desc_text = strip_provenance(s.get("description", ""))
-        extra = " ".join(list(s.get("paths") or []) + list(s.get("triggers") or []))
+        extra = " ".join(list(s.get("paths") or []))
         if extra:
             desc_text = desc_text + " " + extra
+        trig_text = " ".join(list(s.get("triggers") or []))
+        fields = {
+            "title": f"{s['name']} {s['slug']}",
+            "desc": desc_text,
+        }
+        if trig_text:
+            fields["triggers"] = trig_text
         specs.append({
             "meta": {
                 "slug": s["slug"],
@@ -243,10 +254,7 @@ def _build_skills_index(project_root: Path) -> dict:
                 "type": "skill",
                 "path": str(s.get("path") or ""),
             },
-            "fields": {
-                "title": f"{s['name']} {s['slug']}",
-                "desc": desc_text,
-            },
+            "fields": fields,
         })
     return _build_bm25_index(specs)
 
@@ -480,7 +488,7 @@ def _rank_index(index: dict, query: str, cfg: dict, kind: str) -> list[dict]:
                     b_f = BM25_FIELD_B[fname]
                     norm = 1.0 - b_f + b_f * (len_f / avg_f)
                     pseudo += w_f * qual * (tf / norm)
-                    if fname in ("title", "desc"):
+                    if fname in ("title", "desc", "triggers"):
                         head_hit = True
             if pseudo > 0:
                 sat = (BM25_K1 + 1.0) * pseudo / (BM25_K1 + pseudo)
@@ -501,7 +509,7 @@ def _rank_index(index: dict, query: str, cfg: dict, kind: str) -> list[dict]:
             for key, idf_id, strong_key in group:
                 in_head = False
                 in_body = False
-                for fname in ("title", "desc"):
+                for fname in ("title", "desc", "triggers"):
                     counts = fields.get(fname) or {}
                     if counts.get(key, 0):
                         in_head = True
