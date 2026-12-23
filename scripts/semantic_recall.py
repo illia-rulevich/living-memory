@@ -58,6 +58,24 @@ _HTTP_SESSION_ID = str(uuid.uuid4())
 _HTTP_KEY_CACHE: dict[str, str] = {}
 
 
+def _normalize_vec(vec) -> list[float]:
+    """L2-normalize an embedding vector in pure Python (HTTP works without numpy)."""
+    vals = [float(x) for x in vec]
+    norm = sum(x * x for x in vals) ** 0.5
+    if norm > 0:
+        vals = [x / norm for x in vals]
+    return vals
+
+
+def _cosine(vec, qvec) -> float:
+    """Dot product of two unit vectors (numpy fast path, pure-Python fallback)."""
+    try:
+        import numpy as np
+        return float(np.dot(vec, qvec))
+    except Exception:
+        return float(sum(float(a) * float(b) for a, b in zip(vec, qvec)))
+
+
 def http_backend_enabled(cfg: dict) -> bool:
     backend = str(cfg.get("recall_semantic_backend") or "").strip().lower()
     if backend in ("http", "remote", "openai", "opencode-go", "go"):
@@ -169,7 +187,6 @@ def _http_embed(cfg: dict, model_name: str, texts: list[str]) -> list | None:
         chunk = max(1, int(cfg.get("recall_semantic_http_batch", 32)))
     except Exception:
         chunk = 32
-    import numpy as np
     out: list = []
     for start in range(0, len(texts), chunk):
         part = [str(t) for t in texts[start:start + chunk]]
@@ -193,11 +210,7 @@ def _http_embed(cfg: dict, model_name: str, texts: list[str]) -> list | None:
             vec = item.get("embedding") if isinstance(item, dict) else None
             if not isinstance(vec, list) or not vec:
                 return None
-            a = np.asarray(vec, dtype=np.float32)
-            n = float((a * a).sum()) ** 0.5
-            if n > 0:
-                a = a / n
-            out.append(a)
+            out.append(_normalize_vec(vec))
     return out if len(out) == len(texts) else None
 
 
@@ -708,10 +721,6 @@ def semantic_candidates(query: str, memory_dir: Path, cfg: dict, state_dir: Path
     if not query or not str(query).strip() or not semantic_enabled(cfg):
         return []
     try:
-        import numpy as np
-    except Exception:
-        return []
-    try:
         model_name = str(cfg.get("recall_semantic_model") or DEFAULT_MODEL)
         min_cos = float(cfg.get("recall_semantic_min_cos", 0.50))
         entries, cpath, cache, items, keys, to_embed = _missing_and_entries(
@@ -760,9 +769,9 @@ def semantic_candidates(query: str, memory_dir: Path, cfg: dict, state_dir: Path
             if not rec or rec.get("vec") is None:
                 continue
             vec = rec["vec"]
-            if getattr(vec, "shape", (0,))[0] != qvec.shape[0]:
+            if len(vec) != len(qvec):
                 continue
-            cos = float(np.dot(vec, qvec))
+            cos = _cosine(vec, qvec)
             if scores_out is not None:
                 scores_out[e["slug"]] = cos
             if cos >= min_cos:
